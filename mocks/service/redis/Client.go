@@ -5,6 +5,8 @@
 package mocks
 
 import (
+	"time"
+
 	"github.com/spotahome/redis-operator/service/redis"
 	mock "github.com/stretchr/testify/mock"
 )
@@ -822,6 +824,75 @@ func (_c *Client_MonitorRedisWithPort_Call) RunAndReturn(run func(ip string, mon
 	return _c
 }
 
+// PauseWrites provides a mock function for the type Client
+func (_mock *Client) PauseWrites(ip string, port string, password string, window time.Duration) error {
+	ret := _mock.Called(ip, port, password, window)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PauseWrites")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string, string, string, time.Duration) error); ok {
+		r0 = returnFunc(ip, port, password, window)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Client_PauseWrites_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PauseWrites'
+type Client_PauseWrites_Call struct {
+	*mock.Call
+}
+
+// PauseWrites is a helper method to define mock.On call
+//   - ip string
+//   - port string
+//   - password string
+//   - window time.Duration
+func (_e *Client_Expecter) PauseWrites(ip any, port any, password any, window any) *Client_PauseWrites_Call {
+	return &Client_PauseWrites_Call{Call: _e.mock.On("PauseWrites", ip, port, password, window)}
+}
+
+func (_c *Client_PauseWrites_Call) Run(run func(ip string, port string, password string, window time.Duration)) *Client_PauseWrites_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 time.Duration
+		if args[3] != nil {
+			arg3 = args[3].(time.Duration)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_PauseWrites_Call) Return(err error) *Client_PauseWrites_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Client_PauseWrites_Call) RunAndReturn(run func(ip string, port string, password string, window time.Duration) error) *Client_PauseWrites_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ReplicasUp provides a mock function for the type Client
 func (_mock *Client) ReplicasUp(ip string, port string, leaving redis.InstanceAddress) (int32, error) {
 	ret := _mock.Called(ip, port, leaving)
@@ -1010,6 +1081,69 @@ func (_c *Client_ResetSentinel_Call) Return(err error) *Client_ResetSentinel_Cal
 }
 
 func (_c *Client_ResetSentinel_Call) RunAndReturn(run func(ip string, port string) error) *Client_ResetSentinel_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ResumeWrites provides a mock function for the type Client
+func (_mock *Client) ResumeWrites(ip string, port string, password string) error {
+	ret := _mock.Called(ip, port, password)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ResumeWrites")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string, string, string) error); ok {
+		r0 = returnFunc(ip, port, password)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Client_ResumeWrites_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ResumeWrites'
+type Client_ResumeWrites_Call struct {
+	*mock.Call
+}
+
+// ResumeWrites is a helper method to define mock.On call
+//   - ip string
+//   - port string
+//   - password string
+func (_e *Client_Expecter) ResumeWrites(ip any, port any, password any) *Client_ResumeWrites_Call {
+	return &Client_ResumeWrites_Call{Call: _e.mock.On("ResumeWrites", ip, port, password)}
+}
+
+func (_c *Client_ResumeWrites_Call) Run(run func(ip string, port string, password string)) *Client_ResumeWrites_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_ResumeWrites_Call) Return(err error) *Client_ResumeWrites_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Client_ResumeWrites_Call) RunAndReturn(run func(ip string, port string, password string) error) *Client_ResumeWrites_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1271,6 +1405,147 @@ func (_c *Client_SlaveIsReady_Call) Return(b bool, err error) *Client_SlaveIsRea
 }
 
 func (_c *Client_SlaveIsReady_Call) RunAndReturn(run func(ip string, port string, password string) (bool, error)) *Client_SlaveIsReady_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// StartFailover provides a mock function for the type Client
+func (_mock *Client) StartFailover(ip string, sentinelPort string) error {
+	ret := _mock.Called(ip, sentinelPort)
+
+	if len(ret) == 0 {
+		panic("no return value specified for StartFailover")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string, string) error); ok {
+		r0 = returnFunc(ip, sentinelPort)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Client_StartFailover_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'StartFailover'
+type Client_StartFailover_Call struct {
+	*mock.Call
+}
+
+// StartFailover is a helper method to define mock.On call
+//   - ip string
+//   - sentinelPort string
+func (_e *Client_Expecter) StartFailover(ip any, sentinelPort any) *Client_StartFailover_Call {
+	return &Client_StartFailover_Call{Call: _e.mock.On("StartFailover", ip, sentinelPort)}
+}
+
+func (_c *Client_StartFailover_Call) Run(run func(ip string, sentinelPort string)) *Client_StartFailover_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_StartFailover_Call) Return(err error) *Client_StartFailover_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Client_StartFailover_Call) RunAndReturn(run func(ip string, sentinelPort string) error) *Client_StartFailover_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WaitForReplicas provides a mock function for the type Client
+func (_mock *Client) WaitForReplicas(ip string, port string, password string, replicas int, timeout time.Duration) (int32, error) {
+	ret := _mock.Called(ip, port, password, replicas, timeout)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WaitForReplicas")
+	}
+
+	var r0 int32
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, string, string, int, time.Duration) (int32, error)); ok {
+		return returnFunc(ip, port, password, replicas, timeout)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, string, string, int, time.Duration) int32); ok {
+		r0 = returnFunc(ip, port, password, replicas, timeout)
+	} else {
+		r0 = ret.Get(0).(int32)
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, string, string, int, time.Duration) error); ok {
+		r1 = returnFunc(ip, port, password, replicas, timeout)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Client_WaitForReplicas_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WaitForReplicas'
+type Client_WaitForReplicas_Call struct {
+	*mock.Call
+}
+
+// WaitForReplicas is a helper method to define mock.On call
+//   - ip string
+//   - port string
+//   - password string
+//   - replicas int
+//   - timeout time.Duration
+func (_e *Client_Expecter) WaitForReplicas(ip any, port any, password any, replicas any, timeout any) *Client_WaitForReplicas_Call {
+	return &Client_WaitForReplicas_Call{Call: _e.mock.On("WaitForReplicas", ip, port, password, replicas, timeout)}
+}
+
+func (_c *Client_WaitForReplicas_Call) Run(run func(ip string, port string, password string, replicas int, timeout time.Duration)) *Client_WaitForReplicas_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 int
+		if args[3] != nil {
+			arg3 = args[3].(int)
+		}
+		var arg4 time.Duration
+		if args[4] != nil {
+			arg4 = args[4].(time.Duration)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_WaitForReplicas_Call) Return(n int32, err error) *Client_WaitForReplicas_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *Client_WaitForReplicas_Call) RunAndReturn(run func(ip string, port string, password string, replicas int, timeout time.Duration) (int32, error)) *Client_WaitForReplicas_Call {
 	_c.Call.Return(run)
 	return _c
 }

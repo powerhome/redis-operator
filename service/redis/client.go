@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	rediscli "github.com/go-redis/redis/v8"
 	"github.com/spotahome/redis-operator/log"
@@ -34,6 +35,10 @@ type Client interface {
 	SlaveIsReady(ip, port, password string) (bool, error)
 	SentinelCheckQuorum(ip string, port string) error
 	ReplicasUp(ip string, port string, leaving InstanceAddress) (int32, error)
+	PauseWrites(ip, port, password string, window time.Duration) error
+	ResumeWrites(ip, port, password string) error
+	WaitForReplicas(ip, port, password string, replicas int, timeout time.Duration) (int32, error)
+	StartFailover(ip, sentinelPort string) error
 }
 
 type client struct {
@@ -407,6 +412,87 @@ func (c client) ResetReplicaConnections(ip string, port string, password string)
 		return res.Err()
 	}
 	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.RESET_REPLICA_CONNECTIONS, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return nil
+}
+
+// PauseWrites stops a Redis answering write commands for window, leaving reads,
+// replication and WaitForReplicas working. Redis lifts the pause itself when
+// window expires: https://redis.io/docs/latest/commands/client-pause/
+func (c *client) PauseWrites(ip, port, password string, window time.Duration) error {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, port),
+		Password: password,
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	cmd := rediscli.NewStatusCmd(context.TODO(), "CLIENT", "PAUSE", window.Milliseconds(), "WRITE")
+	if err := rClient.Process(context.TODO(), cmd); err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.PAUSE_WRITES, metrics.FAIL, getRedisError(err))
+		return err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.PAUSE_WRITES, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return nil
+}
+
+// ResumeWrites lets a Redis answer write commands again before the window
+// PauseWrites set has expired.
+func (c *client) ResumeWrites(ip, port, password string) error {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, port),
+		Password: password,
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	cmd := rediscli.NewStatusCmd(context.TODO(), "CLIENT", "UNPAUSE")
+	if err := rClient.Process(context.TODO(), cmd); err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.RESUME_WRITES, metrics.FAIL, getRedisError(err))
+		return err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.RESUME_WRITES, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return nil
+}
+
+// WaitForReplicas reports how many replicas hold every write this Redis has
+// already answered, waiting up to timeout for the number asked for and
+// answering with however many acknowledged by then:
+// https://redis.io/docs/latest/commands/wait/
+func (c *client) WaitForReplicas(ip, port, password string, replicas int, timeout time.Duration) (int32, error) {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, port),
+		Password: password,
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	res := rClient.Wait(context.TODO(), replicas, timeout)
+	if res.Err() != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.WAIT_FOR_REPLICAS, metrics.FAIL, getRedisError(res.Err()))
+		return 0, res.Err()
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.WAIT_FOR_REPLICAS, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return int32(res.Val()), nil
+}
+
+// StartFailover asks a Sentinel to promote one of the master's replicas. The
+// Sentinel asked carries the failover out on its own, without the agreement of
+// the others, and it chooses which replica:
+// https://redis.io/docs/latest/commands/sentinel-failover/
+func (c *client) StartFailover(ip, sentinelPort string) error {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, sentinelPort),
+		Password: "",
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	cmd := rediscli.NewStatusCmd(context.TODO(), "SENTINEL", "failover", masterName)
+	if err := rClient.Process(context.TODO(), cmd); err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_SENTINEL, ip, metrics.START_FAILOVER, metrics.FAIL, getRedisError(err))
+		return err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_SENTINEL, ip, metrics.START_FAILOVER, metrics.SUCCESS, metrics.NOT_APPLICABLE)
 	return nil
 }
 

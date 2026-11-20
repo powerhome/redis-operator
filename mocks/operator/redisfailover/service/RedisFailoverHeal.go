@@ -102,6 +102,69 @@ func (_c *RedisFailoverHeal_DeletePod_Call) RunAndReturn(run func(podName string
 	return _c
 }
 
+// HandOverTheMaster provides a mock function for the type RedisFailoverHeal
+func (_mock *RedisFailoverHeal) HandOverTheMaster(ip string, sentinelIPs []string, rFailover *v1.RedisFailover) error {
+	ret := _mock.Called(ip, sentinelIPs, rFailover)
+
+	if len(ret) == 0 {
+		panic("no return value specified for HandOverTheMaster")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string, []string, *v1.RedisFailover) error); ok {
+		r0 = returnFunc(ip, sentinelIPs, rFailover)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// RedisFailoverHeal_HandOverTheMaster_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'HandOverTheMaster'
+type RedisFailoverHeal_HandOverTheMaster_Call struct {
+	*mock.Call
+}
+
+// HandOverTheMaster is a helper method to define mock.On call
+//   - ip string
+//   - sentinelIPs []string
+//   - rFailover *v1.RedisFailover
+func (_e *RedisFailoverHeal_Expecter) HandOverTheMaster(ip any, sentinelIPs any, rFailover any) *RedisFailoverHeal_HandOverTheMaster_Call {
+	return &RedisFailoverHeal_HandOverTheMaster_Call{Call: _e.mock.On("HandOverTheMaster", ip, sentinelIPs, rFailover)}
+}
+
+func (_c *RedisFailoverHeal_HandOverTheMaster_Call) Run(run func(ip string, sentinelIPs []string, rFailover *v1.RedisFailover)) *RedisFailoverHeal_HandOverTheMaster_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 []string
+		if args[1] != nil {
+			arg1 = args[1].([]string)
+		}
+		var arg2 *v1.RedisFailover
+		if args[2] != nil {
+			arg2 = args[2].(*v1.RedisFailover)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *RedisFailoverHeal_HandOverTheMaster_Call) Return(err error) *RedisFailoverHeal_HandOverTheMaster_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *RedisFailoverHeal_HandOverTheMaster_Call) RunAndReturn(run func(ip string, sentinelIPs []string, rFailover *v1.RedisFailover) error) *RedisFailoverHeal_HandOverTheMaster_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // MakeMaster provides a mock function for the type RedisFailoverHeal
 func (_mock *RedisFailoverHeal) MakeMaster(ip string, rFailover *v1.RedisFailover) error {
 	ret := _mock.Called(ip, rFailover)
@@ -401,6 +464,63 @@ func (_c *RedisFailoverHeal_RestoreSentinel_Call) Return(err error) *RedisFailov
 }
 
 func (_c *RedisFailoverHeal_RestoreSentinel_Call) RunAndReturn(run func(ip string, port string) error) *RedisFailoverHeal_RestoreSentinel_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ResumeMasterWrites provides a mock function for the type RedisFailoverHeal
+func (_mock *RedisFailoverHeal) ResumeMasterWrites(ip string, rFailover *v1.RedisFailover) error {
+	ret := _mock.Called(ip, rFailover)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ResumeMasterWrites")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string, *v1.RedisFailover) error); ok {
+		r0 = returnFunc(ip, rFailover)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// RedisFailoverHeal_ResumeMasterWrites_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ResumeMasterWrites'
+type RedisFailoverHeal_ResumeMasterWrites_Call struct {
+	*mock.Call
+}
+
+// ResumeMasterWrites is a helper method to define mock.On call
+//   - ip string
+//   - rFailover *v1.RedisFailover
+func (_e *RedisFailoverHeal_Expecter) ResumeMasterWrites(ip any, rFailover any) *RedisFailoverHeal_ResumeMasterWrites_Call {
+	return &RedisFailoverHeal_ResumeMasterWrites_Call{Call: _e.mock.On("ResumeMasterWrites", ip, rFailover)}
+}
+
+func (_c *RedisFailoverHeal_ResumeMasterWrites_Call) Run(run func(ip string, rFailover *v1.RedisFailover)) *RedisFailoverHeal_ResumeMasterWrites_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 *v1.RedisFailover
+		if args[1] != nil {
+			arg1 = args[1].(*v1.RedisFailover)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *RedisFailoverHeal_ResumeMasterWrites_Call) Return(err error) *RedisFailoverHeal_ResumeMasterWrites_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *RedisFailoverHeal_ResumeMasterWrites_Call) RunAndReturn(run func(ip string, rFailover *v1.RedisFailover) error) *RedisFailoverHeal_ResumeMasterWrites_Call {
 	_c.Call.Return(run)
 	return _c
 }

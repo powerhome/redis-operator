@@ -539,3 +539,151 @@ func TestNewSentinelMonitorWithPort(t *testing.T) {
 		})
 	}
 }
+
+func TestHandOverTheMasterPausesWritesWaitsThenPromotes(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	order := []string{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(2), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 40*time.Second).Once().Run(func(mock.Arguments) {
+		order = append(order, "pause")
+	}).Return(nil)
+	mr.On("WaitForReplicas", "0.0.0.0", "0", "", 2, 2*time.Second).Once().Run(func(mock.Arguments) {
+		order = append(order, "wait")
+	}).Return(int32(2), nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Run(func(mock.Arguments) {
+		order = append(order, "failover")
+	}).Return(nil)
+	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Run(func(mock.Arguments) {
+		order = append(order, "role")
+	}).Return(false, nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	assert.NoError(healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, rf))
+	assert.Equal([]string{"pause", "wait", "failover", "role"}, order)
+	mr.AssertExpectations(t)
+}
+
+func TestHandOverTheMasterLeavesWritesPaused(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(1), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 40*time.Second).Once().Return(nil)
+	mr.On("WaitForReplicas", "0.0.0.0", "0", "", 1, 2*time.Second).Once().Return(int32(1), nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(nil)
+	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Return(false, nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	assert.NoError(healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, rf))
+	mr.AssertNotCalled(t, "ResumeWrites", "0.0.0.0", "0", "")
+}
+
+func TestHandOverTheMasterRefusesWhenAReplicaDoesNotAcknowledge(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(2), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 40*time.Second).Once().Return(nil)
+	mr.On("WaitForReplicas", "0.0.0.0", "0", "", 2, 2*time.Second).Once().Return(int32(1), nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	err := healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, rf)
+	assert.Error(err)
+	assert.Contains(err.Error(), "1 of 2 replicas")
+	mr.AssertNotCalled(t, "StartFailover", "1.1.1.1", "26379")
+}
+
+func TestHandOverTheMasterRefusesWithNothingAttached(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(0), nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	assert.Error(healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, rf))
+	mr.AssertNotCalled(t, "PauseWrites", "0.0.0.0", "0", "", 40*time.Second)
+}
+
+func TestHandOverTheMasterAsksAnotherSentinelAfterARefusal(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(2), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 40*time.Second).Once().Return(nil)
+	mr.On("WaitForReplicas", "0.0.0.0", "0", "", 2, 2*time.Second).Once().Return(int32(2), nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(errors.New("ERR No such master with that name"))
+	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(nil)
+	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Return(false, nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	assert.NoError(healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1", "2.2.2.2"}, rf))
+	mr.AssertExpectations(t)
+}
+
+func TestHandOverTheMasterRefusesWhenEverySentinelRefuses(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(2), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 40*time.Second).Once().Return(nil)
+	mr.On("WaitForReplicas", "0.0.0.0", "0", "", 2, 2*time.Second).Once().Return(int32(2), nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(errors.New("NOGOODSLAVE No suitable replica to promote"))
+	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(errors.New("NOGOODSLAVE No suitable replica to promote"))
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	err := healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1", "2.2.2.2"}, rf)
+	assert.Error(err)
+	assert.Contains(err.Error(), "every sentinel refused")
+	mr.AssertNotCalled(t, "IsMaster", "0.0.0.0", "0", "")
+}
+
+func TestHandOverTheMasterRefusesWithNoSentinelRunning(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetNumberRedisConnectedSlaves", "0.0.0.0", "0", "").Once().Return(int32(2), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 40*time.Second).Once().Return(nil)
+	mr.On("WaitForReplicas", "0.0.0.0", "0", "", 2, 2*time.Second).Once().Return(int32(2), nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	err := healer.HandOverTheMaster("0.0.0.0", []string{}, rf)
+	assert.Error(err)
+	assert.Contains(err.Error(), "no sentinel is running")
+}
+
+func TestResumeMasterWrites(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("ResumeWrites", "0.0.0.0", "0", "").Once().Return(nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	assert.NoError(healer.ResumeMasterWrites("0.0.0.0", rf))
+	mr.AssertExpectations(t)
+}

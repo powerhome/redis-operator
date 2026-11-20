@@ -2,8 +2,11 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
+	"time"
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/log"
@@ -25,7 +28,18 @@ type RedisFailoverHeal interface {
 	SetSentinelCustomConfig(ip string, rFailover *redisfailoverv1.RedisFailover) error
 	SetRedisCustomConfig(ip string, rFailover *redisfailoverv1.RedisFailover) error
 	DeletePod(podName string, rFailover *redisfailoverv1.RedisFailover) error
+	HandOverTheMaster(ip string, sentinelIPs []string, rFailover *redisfailoverv1.RedisFailover) error
+	ResumeMasterWrites(ip string, rFailover *redisfailoverv1.RedisFailover) error
 }
+
+// Settled in docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md.
+// Tests shorten them.
+var (
+	writePauseWindow              = 40 * time.Second
+	replicaAcknowledgementTimeout = 2 * time.Second
+	masterStepsDownTimeout        = 20 * time.Second
+	masterStepsDownPoll           = 200 * time.Millisecond
+)
 
 // RedisFailoverHealer is our implementation of RedisFailoverCheck interface
 type RedisFailoverHealer struct {
@@ -297,4 +311,127 @@ func (r *RedisFailoverHealer) SetRedisCustomConfig(ip string, rf *redisfailoverv
 func (r *RedisFailoverHealer) DeletePod(podName string, rFailover *redisfailoverv1.RedisFailover) error {
 	r.logger.WithField("redisfailover", rFailover.ObjectMeta.Name).WithField("namespace", rFailover.ObjectMeta.Namespace).Infof("Deleting pods %s...", podName)
 	return r.k8sService.DeletePod(rFailover.Namespace, podName)
+}
+
+// HandOverTheMaster returns once a Sentinel has promoted one of the master's
+// replicas and the master reports itself a replica. Writes are still paused when
+// it returns, and ResumeMasterWrites lifts the pause. It refuses where a replica
+// does not acknowledge in time, where every Sentinel refuses the failover, and
+// where the master keeps the role. See
+// docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md.
+func (r *RedisFailoverHealer) HandOverTheMaster(ip string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
+	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
+	password, err := k8s.GetRedisPassword(r.k8sService, rf)
+	if err != nil {
+		return err
+	}
+	port := rf.Spec.Redis.Port.ToString()
+
+	if err := r.drainTheMaster(ip, port, password, logger); err != nil {
+		return err
+	}
+	if err := r.askForAFailover(sentinelIPs, rf); err != nil {
+		return err
+	}
+	if err := r.waitForTheMasterToStepDown(ip, port, password, logger); err != nil {
+		return r.recordAPromotionTheMasterIgnored(ip, port, password, sentinelIPs, rf, err, logger)
+	}
+	return nil
+}
+
+// recordAPromotionTheMasterIgnored makes the paused master a replica of
+// whatever the Sentinels monitor instead of it, and answers with the caller's
+// own error where they still monitor it. See
+// docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md, and ADR-001 for
+// what the operator may record.
+func (r *RedisFailoverHealer) recordAPromotionTheMasterIgnored(ip, port, password string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover, stepDown error, logger log.Logger) error {
+	sentinelPort := rf.Spec.Sentinel.Port.ToString()
+	for _, sentinelIP := range sentinelIPs {
+		promotedIP, promotedPort, err := r.redisClient.GetSentinelMonitor(sentinelIP, sentinelPort)
+		if err != nil {
+			continue
+		}
+		if promotedIP == ip {
+			continue
+		}
+		promoted, err := r.redisClient.IsMaster(promotedIP, promotedPort, password)
+		if err != nil || !promoted {
+			continue
+		}
+		if err := r.redisClient.MakeSlaveOfWithPort(ip, port, promotedIP, promotedPort, password); err != nil {
+			return fmt.Errorf("%w, and %s could not be made its replica: %w", stepDown, ip, err)
+		}
+		logger.Infof("Sentinel %s monitors %s, so %s is now its replica", sentinelIP, promotedIP, ip)
+		return nil
+	}
+	return stepDown
+}
+
+func (r *RedisFailoverHealer) drainTheMaster(ip, port, password string, logger log.Logger) error {
+	replicas, err := r.redisClient.GetNumberRedisConnectedSlaves(ip, port, password)
+	if err != nil {
+		return err
+	}
+	if replicas == 0 {
+		return errors.New("no replica is attached to the master, so no replica can hold its writes")
+	}
+
+	if err := r.redisClient.PauseWrites(ip, port, password, writePauseWindow); err != nil {
+		return err
+	}
+
+	acknowledged, err := r.redisClient.WaitForReplicas(ip, port, password, int(replicas), replicaAcknowledgementTimeout)
+	if err != nil {
+		return err
+	}
+	if acknowledged < replicas {
+		return fmt.Errorf("%d of %d replicas hold every write the master took", acknowledged, replicas)
+	}
+
+	logger.Infof("Master %s is not taking writes, and its replicas hold every write it took", ip)
+	return nil
+}
+
+func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
+	if len(sentinelIPs) == 0 {
+		return errors.New("no sentinel is running to promote a replica")
+	}
+	port := rf.Spec.Sentinel.Port.ToString()
+	var refusals []string
+	for _, sentinelIP := range sentinelIPs {
+		if err := r.redisClient.StartFailover(sentinelIP, port); err != nil {
+			refusals = append(refusals, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
+			continue
+		}
+		return nil
+	}
+	return fmt.Errorf("every sentinel refused to promote a replica (%s)", strings.Join(refusals, "; "))
+}
+
+func (r *RedisFailoverHealer) waitForTheMasterToStepDown(ip, port, password string, logger log.Logger) error {
+	deadline := time.Now().Add(masterStepsDownTimeout)
+	for {
+		isMaster, err := r.redisClient.IsMaster(ip, port, password)
+		if err != nil {
+			return err
+		}
+		if !isMaster {
+			logger.Infof("Master %s has stepped down and a replica holds its writes", ip)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s still holds the master role %s after a sentinel took the failover", ip, masterStepsDownTimeout)
+		}
+		time.Sleep(masterStepsDownPoll)
+	}
+}
+
+// ResumeMasterWrites lets a master take writes again. It is safe to call on a
+// Redis that is not paused.
+func (r *RedisFailoverHealer) ResumeMasterWrites(ip string, rf *redisfailoverv1.RedisFailover) error {
+	password, err := k8s.GetRedisPassword(r.k8sService, rf)
+	if err != nil {
+		return err
+	}
+	return r.redisClient.ResumeWrites(ip, rf.Spec.Redis.Port.ToString(), password)
 }

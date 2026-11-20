@@ -1246,6 +1246,10 @@ func TestUpdate(t *testing.T) {
 							if noCandidate != nil {
 								break
 							}
+							if pod.master && !test.noMaster {
+								mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+								mrfh.On("HandOverTheMaster", "1.1.1.1", []string{"9.9.9.9"}, rf).Once().Return(nil)
+							}
 						}
 						mrfh.On("DeletePod", pod.pod.ObjectMeta.Name, rf).Once().Return(nil)
 						if pod.master == false {
@@ -1346,6 +1350,10 @@ func TestUpdateRedisesPodsWaitingOnFilesystemResize(t *testing.T) {
 			if len(test.expected) > 0 {
 				mrfc.On("CheckSentinelsCanFailover", rf, mock.Anything).Once().Return(nil)
 			}
+			if contains(test.expected, "master") {
+				mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+				mrfh.On("HandOverTheMaster", "1.1.1.1", []string{"9.9.9.9"}, rf).Once().Return(nil)
+			}
 			for _, pod := range test.expected {
 				mrfh.On("DeletePod", pod, rf).Once().Return(nil)
 			}
@@ -1401,6 +1409,7 @@ func TestTheOnlyRedisIsReplacedWithoutAskingTheSentinels(t *testing.T) {
 	assert.True(replacedMaster)
 	mrfh.AssertExpectations(t)
 	mrfc.AssertNotCalled(t, "CheckSentinelsCanFailover", rf, mock.Anything)
+	mrfh.AssertNotCalled(t, "HandOverTheMaster", "1.1.1.1", mock.Anything, rf)
 }
 
 // Once the master pod is gone, the rest of the pass would be reading a failover
@@ -1433,6 +1442,8 @@ func TestReplacingTheMasterEndsTheReconcile(t *testing.T) {
 
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("SetRedisCustomConfig", master, rf).Once().Return(nil)
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(nil)
 	mrfh.On("DeletePod", "master", rf).Once().Return(nil)
 
 	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
@@ -1440,7 +1451,8 @@ func TestReplacingTheMasterEndsTheReconcile(t *testing.T) {
 	assert.NoError(handler.CheckAndHeal(rf))
 
 	mrfh.AssertExpectations(t)
-	mrfc.AssertNotCalled(t, "GetSentinelsIPs", rf)
+	mrfc.AssertNotCalled(t, "CheckSentinelNumberInMemory", mock.Anything, rf)
+	mrfh.AssertNotCalled(t, "SetSentinelCustomConfig", mock.Anything, rf)
 }
 
 // Pointing a Sentinel at a master removes what it holds for mymaster first, and
@@ -1676,6 +1688,8 @@ func TestTheGateIsToldWhichPodIsBeingReplaced(t *testing.T) {
 		}).Return(nil)
 
 		mrfh := &mRFService.RedisFailoverHeal{}
+		mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+		mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(nil)
 		mrfh.On("DeletePod", "rfr-test-0", rf).Once().Return(nil)
 
 		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
@@ -1759,6 +1773,8 @@ func TestARefusedReplicaDoesNotHoldBackTheMaster(t *testing.T) {
 	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
 
 	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(nil)
 	mrfh.On("DeletePod", "rfr-test-0", rf).Once().Return(nil)
 
 	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
@@ -1874,4 +1890,99 @@ func TestCheckAndHealBootstrapModeRepointsTheSentinelsBehindOneItCannotReach(t *
 
 	mrfc.AssertExpectations(t)
 	mrfh.AssertExpectations(t)
+}
+
+func TestTheMasterIsHandedOverBeforeItsPodGoes(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
+
+	order := []string{}
+	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Run(func(mock.Arguments) {
+		order = append(order, "hand over")
+	}).Return(nil)
+	mrfh.On("DeletePod", "rfr-test-0", rf).Once().Run(func(mock.Arguments) {
+		order = append(order, "delete")
+	}).Return(nil)
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.NoError(err)
+	assert.True(replacedMaster)
+	assert.Equal([]string{"hand over", "delete"}, order)
+	mrfh.AssertExpectations(t)
+}
+
+func TestAMasterThatCannotBeHandedOverKeepsServing(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(errors.New("1 of 2 replicas hold every write the master took"))
+	mrfh.On("ResumeMasterWrites", master, rf).Once().Return(nil)
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.NoError(err)
+	assert.False(replacedMaster)
+	mrfh.AssertExpectations(t)
+	mrfh.AssertNotCalled(t, "DeletePod", "rfr-test-0", rf)
+}
+
+func TestAMasterTheOperatorCannotNameIsNotReplaced(t *testing.T) {
+	assert := assert.New(t)
+
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{"1.1.1.1", "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return("", errors.New("number of redis masters is 2"))
+	mrfc.On("CheckRedisSlavesReady", "1.1.1.1", rf).Once().Return(true, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.NoError(err)
+	assert.False(replacedMaster)
+	mrfh.AssertNotCalled(t, "HandOverTheMaster", mock.Anything, mock.Anything, rf)
+	mrfh.AssertNotCalled(t, "DeletePod", "rfr-test-0", rf)
 }

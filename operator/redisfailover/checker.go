@@ -136,8 +136,13 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
 				return false, nil
 			}
+			if err := r.handOverTheMaster(rf, masterIP); err != nil {
+				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
+				return false, nil
+			}
 			err = r.rfHealer.DeletePod(master, rf)
 			if err != nil {
+				r.resumeWrites(rf, masterIP)
 				return false, err
 			}
 			return true, nil
@@ -145,6 +150,40 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 	}
 
 	return false, nil
+}
+
+// See docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md, and ADR-001
+// for why a master the operator cannot name is left where it is.
+func (r *RedisFailoverHandler) handOverTheMaster(rf *redisfailoverv1.RedisFailover, masterIP string) error {
+	if hasNoWritesToHandOver(rf) {
+		return nil
+	}
+	if masterIP == "" {
+		return errors.New("the operator could not establish which Redis holds the master role")
+	}
+	sentinelIPs, err := r.rfChecker.GetSentinelsIPs(rf)
+	if err != nil {
+		return err
+	}
+	if err := r.rfHealer.HandOverTheMaster(masterIP, sentinelIPs, rf); err != nil {
+		r.resumeWrites(rf, masterIP)
+		return err
+	}
+	return nil
+}
+
+func hasNoWritesToHandOver(rf *redisfailoverv1.RedisFailover) bool {
+	const theMasterIsTheOnlyRedis = 1
+	return rf.Spec.Redis.Replicas <= theMasterIsTheOnlyRedis || rf.Bootstrapping()
+}
+
+func (r *RedisFailoverHandler) resumeWrites(rf *redisfailoverv1.RedisFailover, masterIP string) {
+	if masterIP == "" {
+		return
+	}
+	if err := r.rfHealer.ResumeMasterWrites(masterIP, rf); err != nil {
+		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Could not let the master %s take writes again: %s", masterIP, err.Error())
+	}
 }
 
 // applyCredentialChange restarts the Redis pods that are not yet running the

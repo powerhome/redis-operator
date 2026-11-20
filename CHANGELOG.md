@@ -9,6 +9,45 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 
 ## Unreleased
 
+### Upgrade note
+
+A rolling replacement of the Redis pods keeps the writes the master answered.
+The operator stops the master taking writes, waits for its replicas to hold
+everything it answered, asks a Sentinel to promote one of them, and deletes the
+pod once the old master reports itself a replica.
+
+What a client sees while that happens depends on when it writes. A write the
+master answered before the pause stays on the new master. A write sent inside
+the pause fails with the client's own read timeout, one second by default for a
+Rails application on `redis-client`, or with the connection the departing pod
+closes behind it. A
+write sent after the promotion reaches the new master, or the old one refuses it
+with `-READONLY` until the client reconnects.
+
+What no client sees any more is a write answered and then discarded. Measured on
+a three-Redis failover behind HAProxy with a client writing every 200
+milliseconds: the roll answered 997 of 1015 writes, timed out on 10 of them
+across 10 seconds, and discarded none.
+
+The `rfrm-<name>` master Service still points at the old master until the
+operator relabels the pods on its next reconcile, so a client on that path still
+sees refusals and a gap with no endpoint. What it no longer sees is a write that
+path accepted and lost.
+
+A `RedisFailover` with `spec.redis.replicas: 1` has no replica to hand its
+writes to, so its only Redis still restarts in place and still loses whatever
+the restart loses.
+
+### Fixed
+
+- Hand the master over before replacing it.
+  A rolling replacement promoted a replica by deleting the master and letting
+  the pod's own shutdown hook ask Sentinel for a failover. Replication is
+  asynchronous, so the promotion discarded every write the master had answered
+  and not yet replicated. The client holding the answer had been told that write
+  was durable. The operator now hands the master over before it deletes the pod. See
+  [CIR-017](docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md).
+
 ## [v5.3.0] - 2026-11-19
 
 ### Upgrade note
