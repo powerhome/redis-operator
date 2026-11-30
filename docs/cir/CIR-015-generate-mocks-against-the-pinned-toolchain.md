@@ -87,3 +87,5 @@ mocks to be rewritten.
 ## Date
 
 2026-11-17
+
+Superseded in part by: [CIR-017](CIR-017-generate-mocks-with-mockery-v3.md) (the choice of v2 and the command-line flags)
