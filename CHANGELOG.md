@@ -40,7 +40,7 @@ the restart loses.
 
 ### Fixed
 
-- Hand the master over before replacing it.
+- [Hand the master over before replacing it](https://github.com/powerhome/redis-operator/pull/195).
   A rolling replacement promoted a replica by deleting the master and letting
   the pod's own shutdown hook ask Sentinel for a failover. Replication is
   asynchronous, so the promotion discarded every write the master had answered
