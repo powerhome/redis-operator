@@ -119,6 +119,9 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 		if err != nil {
 			return false, err
 		}
+		// A roll that stops at the master stops for as long as its reason lasts,
+		// and each refusal below says so only in the log.
+		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, nil)
 		if masterRevision != ssUR || waitingOnResize[master] {
 			// Deleting the master is a failover, and only the Sentinels can carry
 			// one out. A replica that reports itself synced is not enough: it has
@@ -134,10 +137,12 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 			// A master is not among its own replicas, so it names no pod. See
 			// docs/cir/CIR-008-hold-the-master-until-a-failover-could-succeed.md.
 			if err := failoverPossible(""); err != nil {
+				setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, err)
 				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
 				return false, nil
 			}
 			if err := r.handOverTheMaster(rf, masterIP); err != nil {
+				setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, err)
 				if errors.Is(err, rfservice.ErrPromotionUnderWay) {
 					// The Sentinels are left to finish what one of them started.
 					// Repairing their monitor below would point them back at this

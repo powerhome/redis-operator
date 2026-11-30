@@ -43,6 +43,15 @@ A `RedisFailover` with `spec.redis.replicas: 1` has no replica to hand its
 writes to, so its only Redis still restarts in place and still loses whatever
 the restart loses.
 
+### Added
+
+- A `MASTER_HELD_BACK_FROM_REPLACEMENT` indicator on
+  `redis_operator_controller_redis_checks_total`. Each pass counts the master as
+  held back or not, so a roll that stops at the master shows as a rising
+  unhealthy count. Both reasons count: a failover that could not promote a
+  replica, and a handover the master or its Sentinels refused. Until now a
+  held-back roll showed only in the operator's log.
+
 ### Fixed
 
 - [Hand the master over before replacing it](https://github.com/powerhome/redis-operator/pull/195).

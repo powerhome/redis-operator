@@ -36,6 +36,7 @@ const (
 	NUMBER_OF_MASTERS                      = "MASTER_COUNT_IS_NOT_ONE"
 	SENTINEL_WRONG_MASTER                  = "SENTINEL_IS_CONFIGURED_WITH_WRONG_MASTER_IP"
 	SLAVE_WRONG_MASTER                     = "SLAVE_IS_CONFIGURED_WITH_WRONG_MASTER_IP"
+	MASTER_HELD_BACK                       = "MASTER_HELD_BACK_FROM_REPLACEMENT"
 	SENTINEL_NOT_READY                     = "SENTINEL_NOT_READY"
 	REGEX_NOT_FOUND                        = "SENTINEL_REGEX_NOT_FOUND"
 	MISC                                   = "MISC_ERROR"

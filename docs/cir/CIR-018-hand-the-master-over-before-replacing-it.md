@@ -194,6 +194,13 @@ lifts the pause, and both the step-down wait and the record of a promotion the
 master ignored stop there. Arithmetic over the four timings would say the same
 thing while the defaults hold, and nothing about a caller that sets its own.
 
+**A master held back is a metric, not only a log line.** A refusal says so
+every pass in the operator's log, which is not where a RedisFailover's owner
+looks. The `MASTER_HELD_BACK_FROM_REPLACEMENT` indicator counts each pass as
+held back or not, so a roll that stops at the master keeps raising the
+unhealthy count. CIR-008's own gate counts against the same indicator,
+because a reader needs one answer to the question rather than one per reason.
+
 **A master the operator cannot name is not replaced at all.** `GetMasterIP`
 answers with an address only where exactly one Redis reports the master role.
 Where it cannot, the operator has either lost sight of the failover or found two
