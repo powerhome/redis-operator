@@ -298,7 +298,6 @@ func TestRedisFailover(t *testing.T) {
 
 const sentinelPort = 26379
 
-// The key the roll's client counts with.
 const writesCounter = "integration:writes"
 
 func (c *clients) testCRCreation(t *testing.T) {
@@ -872,6 +871,13 @@ func (c *clients) clientThroughHaproxy(t *testing.T, password string) *rediscli.
 func (c *clients) incrementThroughHaproxy(t *testing.T, password string) *acknowledgedWrites {
 	client := c.clientThroughHaproxy(t, password)
 	writes := &acknowledgedWrites{halt: make(chan struct{})}
+	// Cleanups run in reverse order of registration, so the counter goes only
+	// after the writer has stopped incrementing it.
+	t.Cleanup(func() {
+		deleter := c.clientThroughHaproxy(t, password)
+		defer deleter.Close()
+		deleter.Del(context.Background(), writesCounter)
+	})
 	t.Cleanup(writes.stop)
 	go func() {
 		defer client.Close()

@@ -1972,6 +1972,40 @@ func TestTheMasterIsHandedOverBeforeItsPodGoes(t *testing.T) {
 	mrfh.AssertNotCalled(t, "ResumeMasterWrites", master, rf)
 }
 
+// The handover has already left the master a replica, so the pod it could not
+// delete answers no writes. Lifting the pause costs nothing and leaves the
+// failover as the next pass expects to find it.
+func TestAMasterWhosePodSurvivesTakesWritesAgain(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(nil)
+	mrfh.On("DeletePod", "rfr-test-0", rf).Once().Return(errors.New("pods \"rfr-test-0\" not found"))
+	mrfh.On("ResumeMasterWrites", master, rf).Once().Return(nil)
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.Error(err)
+	assert.False(replacedMaster)
+	mrfh.AssertExpectations(t)
+}
+
 func TestAMasterThatCannotBeHandedOverKeepsServing(t *testing.T) {
 	assert := assert.New(t)
 
