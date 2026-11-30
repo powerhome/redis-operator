@@ -20,9 +20,14 @@ What a client sees while that happens depends on when it writes. A write the
 master answered before the pause stays on the new master. A write sent inside
 the pause fails with the client's own read timeout, one second by default for a
 Rails application on `redis-client`, or with the connection the departing pod
-closes behind it. A
-write sent after the promotion reaches the new master, or the old one refuses it
-with `-READONLY` until the client reconnects.
+closes behind it. A write sent after the promotion reaches the new master, or
+the old one refuses it with `-READONLY` until the client reconnects.
+
+Where the handover fails after a Sentinel took the failover on, the operator
+leaves writes paused and ends the pass. Redis lifts the pause when its window
+expires, 40 seconds by default, and the master answers reads throughout. The
+alternative, letting the master take writes again while Sentinel promotes a
+replica, is the write loss this release closes.
 
 What no client sees any more is a write answered and then discarded. Measured on
 a three-Redis failover behind HAProxy with a client writing every 200
@@ -46,7 +51,7 @@ the restart loses.
   asynchronous, so the promotion discarded every write the master had answered
   and not yet replicated. The client holding the answer had been told that write
   was durable. The operator now hands the master over before it deletes the pod. See
-  [CIR-017](docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md).
+  [CIR-018](docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md).
 
 ## [v5.3.0] - 2026-11-19
 

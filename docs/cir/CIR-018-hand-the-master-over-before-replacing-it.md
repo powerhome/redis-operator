@@ -1,4 +1,4 @@
-# CIR-017: Hand the master over before replacing it
+# CIR-018: Hand the master over before replacing it
 
 ## Intent
 
@@ -37,7 +37,13 @@ Stop a rolling replacement discarding writes the master already answered.
 
 - GIVEN a master that keeps the master role after a Sentinel took the failover
 - WHEN the Sentinels still monitor that master
-- THEN the pod is not deleted, and the master takes writes again
+- THEN the pod is not deleted, writes stay paused until the window expires, and
+  the pass ends without pointing the Sentinels at the paused master
+
+- GIVEN a master that does not say whether it still holds the master role
+- WHEN a Sentinel has taken the failover
+- THEN the operator asks again until the step-down wait ends, rather than
+  concluding from one failed answer
 
 - GIVEN a failover whose master the operator cannot name
 - WHEN the operator would replace it
@@ -147,11 +153,34 @@ reads are the ones the operator measured, and Sentinel reads them on its own
 schedule. Asking for all of them costs nothing when replication is healthy,
 because `WAIT` returns as soon as they answer.
 
-**A refusal leaves the master serving and taking writes.** The pod stays, so it
-has to go on answering clients, and the pass that would have replaced it has
-given up until the next one. This is CIR-008's direction of failure: a stalled
-upgrade that says so every thirty seconds, rather than a replacement whose cost
-to a client is unknown.
+**A refusal before the failover leaves the master serving and taking writes.**
+Nothing has been asked of Sentinel yet, so no promotion is under way and the
+master is the only instance that holds the role. The pod stays, so it has to go
+on answering clients, and the pass that would have replaced it has given up
+until the next one. This is CIR-008's direction of failure: a stalled upgrade
+that says so every thirty seconds, rather than a replacement whose cost to a
+client is unknown.
+
+**A failure after a Sentinel took the failover leaves the master paused and ends
+the pass.** Resuming writes there hands a client a master that Sentinel is part
+way through demoting, and every write it answers is then discarded. Writes stay
+paused instead. The pause carries its own window, so Redis lifts it without the
+operator, and the master answers reads throughout. Ending the pass matters as
+much as the pause. The monitor repair that follows a pass reads the master the
+pass began with. It would point the Sentinels back at the paused master, and a
+Sentinel that monitors an instance does not demote it. Left alone, the Sentinel
+that ran the failover demotes the master on its next refresh, and nothing needs
+repair.
+
+**A master that does not answer has not stepped down.** The step-down wait asks
+again until its deadline. One reset connection is not evidence that the
+promotion failed, and giving up on it abandons a promotion that is still under
+way.
+
+**The pause bounds every step inside it.** The drain reports the moment Redis
+lifts the pause, and both the step-down wait and the record of a promotion the
+master ignored stop there. Arithmetic over the four timings would say the same
+thing while the defaults hold, and nothing about a caller that sets its own.
 
 **A master the operator cannot name is not replaced at all.** `GetMasterIP`
 answers with an address only where exactly one Redis reports the master role.

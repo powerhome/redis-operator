@@ -20,6 +20,7 @@ import (
 	mRFService "github.com/spotahome/redis-operator/mocks/operator/redisfailover/service"
 	mK8SService "github.com/spotahome/redis-operator/mocks/service/k8s"
 	rfOperator "github.com/spotahome/redis-operator/operator/redisfailover"
+	rfservice "github.com/spotahome/redis-operator/operator/redisfailover/service"
 )
 
 func TestCheckAndHeal(t *testing.T) {
@@ -1455,6 +1456,48 @@ func TestReplacingTheMasterEndsTheReconcile(t *testing.T) {
 	mrfh.AssertNotCalled(t, "SetSentinelCustomConfig", mock.Anything, rf)
 }
 
+// A Sentinel that switched to the promoted replica no longer monitors the old
+// master, so the monitor repair would point it back and leave two instances
+// holding the role for a person to sort out.
+func TestAPromotionUnderWayEndsTheReconcileBeforeTheSentinelsAreRepointed(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("IsRedisRunning", rf).Once().Return(true)
+	mrfc.On("IsSentinelRunning", rf).Once().Return(true)
+	mrfc.On("GetNumberMasters", rf).Once().Return(1, nil)
+	mrfc.On("GetMasterIP", rf).Return(master, nil)
+	mrfc.On("CheckAllSlavesFromMaster", master, rf).Once().Return(nil)
+	mrfc.On("CheckNumberRedisConnectedSlaves", master, rf).Once().Return(nil)
+	mrfc.On("GetRedisesIPs", rf).Return([]string{master}, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
+	mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("master", nil)
+	mrfc.On("GetPodRevisionHash", "master", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, mock.Anything).Once().Return(nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfh.On("SetRedisCustomConfig", master, rf).Once().Return(nil)
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(fmt.Errorf("%w: %s still holds the master role", rfservice.ErrPromotionUnderWay, master))
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	assert.ErrorIs(handler.CheckAndHeal(rf), rfservice.ErrPromotionUnderWay)
+
+	mrfh.AssertExpectations(t)
+	mrfc.AssertNotCalled(t, "CheckSentinelMonitor", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	mrfh.AssertNotCalled(t, "NewSentinelMonitor", mock.Anything, mock.Anything, rf)
+	mrfh.AssertNotCalled(t, "ResumeMasterWrites", master, rf)
+	mrfh.AssertNotCalled(t, "DeletePod", "master", rf)
+}
+
 // Pointing a Sentinel at a master removes what it holds for mymaster first, and
 // the settings come back only from checkAndHealSentinels. A Sentinel that
 // refuses its master must not cost the others that call.
@@ -1926,6 +1969,7 @@ func TestTheMasterIsHandedOverBeforeItsPodGoes(t *testing.T) {
 	assert.True(replacedMaster)
 	assert.Equal([]string{"hand over", "delete"}, order)
 	mrfh.AssertExpectations(t)
+	mrfh.AssertNotCalled(t, "ResumeMasterWrites", master, rf)
 }
 
 func TestAMasterThatCannotBeHandedOverKeepsServing(t *testing.T) {
@@ -1956,6 +2000,37 @@ func TestAMasterThatCannotBeHandedOverKeepsServing(t *testing.T) {
 	assert.NoError(err)
 	assert.False(replacedMaster)
 	mrfh.AssertExpectations(t)
+	mrfh.AssertNotCalled(t, "DeletePod", "rfr-test-0", rf)
+}
+
+func TestAMasterStaysPausedWhileSentinelPromotesAReplica(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(fmt.Errorf("%w: %s still holds the master role", rfservice.ErrPromotionUnderWay, master))
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.ErrorIs(err, rfservice.ErrPromotionUnderWay)
+	assert.False(replacedMaster)
+	mrfh.AssertExpectations(t)
+	mrfh.AssertNotCalled(t, "ResumeMasterWrites", master, rf)
 	mrfh.AssertNotCalled(t, "DeletePod", "rfr-test-0", rf)
 }
 

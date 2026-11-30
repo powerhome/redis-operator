@@ -7,6 +7,7 @@ import (
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/metrics"
+	rfservice "github.com/spotahome/redis-operator/operator/redisfailover/service"
 	"github.com/spotahome/redis-operator/service/redis"
 )
 
@@ -137,6 +138,13 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 				return false, nil
 			}
 			if err := r.handOverTheMaster(rf, masterIP); err != nil {
+				if errors.Is(err, rfservice.ErrPromotionUnderWay) {
+					// The Sentinels are left to finish what one of them started.
+					// Repairing their monitor below would point them back at this
+					// master, and a Sentinel that monitors it never demotes it.
+					return false, err
+				}
+				r.resumeWrites(rf, masterIP)
 				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
 				return false, nil
 			}
@@ -152,7 +160,7 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 	return false, nil
 }
 
-// See docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md, and ADR-001
+// See docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md, and ADR-001
 // for why a master the operator cannot name is left where it is.
 func (r *RedisFailoverHandler) handOverTheMaster(rf *redisfailoverv1.RedisFailover, masterIP string) error {
 	if hasNoWritesToHandOver(rf) {
@@ -165,11 +173,7 @@ func (r *RedisFailoverHandler) handOverTheMaster(rf *redisfailoverv1.RedisFailov
 	if err != nil {
 		return err
 	}
-	if err := r.rfHealer.HandOverTheMaster(masterIP, sentinelIPs, rf); err != nil {
-		r.resumeWrites(rf, masterIP)
-		return err
-	}
-	return nil
+	return r.rfHealer.HandOverTheMaster(masterIP, sentinelIPs, rf)
 }
 
 func hasNoWritesToHandOver(rf *redisfailoverv1.RedisFailover) bool {

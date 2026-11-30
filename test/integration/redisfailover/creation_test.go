@@ -910,7 +910,7 @@ func (c *clients) counterThroughHaproxy(t *testing.T, password string) int64 {
 	return value
 }
 
-// See docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md.
+// See docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md.
 func (c *clients) testRedisTemplateRollsOut(t *testing.T) {
 	assert := assert.New(t)
 
