@@ -438,7 +438,7 @@ func (r *RedisFailoverHealer) drainTheMaster(ip, port, password string, logger l
 	}
 
 	if err := r.redisClient.PauseWrites(ip, port, password, r.handover.WritePauseWindow); err != nil {
-		return time.Time{}, err
+		return time.Time{}, fmt.Errorf("%s did not pause its writes, which needs redis 6.2 or newer: %w", ip, err)
 	}
 	pauseEnds := time.Now().Add(r.handover.WritePauseWindow)
 

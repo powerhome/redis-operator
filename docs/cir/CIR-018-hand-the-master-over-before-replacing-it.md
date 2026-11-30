@@ -100,7 +100,11 @@ Stop a rolling replacement discarding writes the master already answered.
 - **`CLIENT PAUSE` in `WRITE` mode leaves everything else working.** Measured on
   the rig while a master was paused: a read answered, `INFO replication` answered
   `role:master`, which is what HAProxy's health check reads, and `WAIT` returned
-  the full count of replicas. Redis lifts the pause when its window expires.
+    the full count of replicas. Redis lifts the pause when its window expires.
+- **`CLIENT PAUSE` in `WRITE` mode needs Redis 6.2.** The mode argument arrived
+  in 6.2, along with `CLIENT UNPAUSE`. An older Redis answers `ERR syntax
+  error`, so the handover refuses and the master keeps its old pod template
+  until someone raises the image. This project supports Redis 7 and higher.
 - **A replica refuses a write.** The old master answers `-READONLY` from the
   moment Sentinel demotes it, so no client can be told a write is durable after
   that.
