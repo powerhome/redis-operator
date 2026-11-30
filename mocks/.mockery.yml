@@ -1,0 +1,32 @@
+template: testify
+pkgname: mocks
+structname: "{{.InterfaceName}}"
+filename: "{{.InterfaceName}}.go"
+template-data:
+  unroll-variadic: true
+packages:
+  github.com/spotahome/redis-operator/log:
+    config:
+      dir: log
+    interfaces:
+      Logger: {}
+  github.com/spotahome/redis-operator/service/redis:
+    config:
+      dir: service/redis
+    interfaces:
+      Client: {}
+  github.com/spotahome/redis-operator/service/k8s:
+    interfaces:
+      Services:
+        config:
+          dir: service/k8s
+      RedisFailover:
+        config:
+          dir: operator/redisfailover
+  github.com/spotahome/redis-operator/operator/redisfailover/service:
+    config:
+      dir: operator/redisfailover/service
+    interfaces:
+      RedisFailoverCheck: {}
+      RedisFailoverClient: {}
+      RedisFailoverHeal: {}
