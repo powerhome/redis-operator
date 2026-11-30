@@ -6,7 +6,8 @@ Stop a rolling replacement discarding writes the master already answered.
 
 ## Behavior
 
-- GIVEN a failover of more than one Redis whose master runs an old pod template
+- GIVEN a `RedisFailover` of more than one Redis whose master runs an old pod
+  template
 - WHEN the operator reaches the master in its rolling update
 - THEN the master stops taking writes, its replicas acknowledge every write it
   answered, a Sentinel promotes one of them, and the pod is deleted only once
@@ -45,19 +46,19 @@ Stop a rolling replacement discarding writes the master already answered.
 - THEN the operator asks again until the step-down wait ends, rather than
   concluding from one failed answer
 
-- GIVEN a failover whose master the operator cannot name
+- GIVEN a `RedisFailover` whose master the operator cannot name
 - WHEN the operator would replace it
 - THEN it is left serving
 
-- GIVEN a failover of one Redis
+- GIVEN a `RedisFailover` running one Redis
 - WHEN its only pod runs an old pod template
 - THEN nothing is paused and nothing is promoted, and the pod is replaced as
   before
 
-- GIVEN a failover replicating from `bootstrapNode.host`
+- GIVEN a `RedisFailover` replicating from `bootstrapNode.host`
 - WHEN its pods are replaced
-- THEN nothing is paused and nothing is promoted, because such a failover takes
-  no writes of its own
+- THEN nothing is paused and nothing is promoted, because such a
+  `RedisFailover` takes no writes of its own
 
 - GIVEN a replica running an old pod template
 - WHEN the operator replaces it
@@ -84,16 +85,18 @@ Stop a rolling replacement discarding writes the master already answered.
   not flagged down or disconnected, by priority first and offset second.
 - **A Sentinel asked for a failover carries it out alone.** `SENTINEL FAILOVER`
   needs no agreement from the other Sentinels. The generated `shutdown.sh`
-  preStop hook has always used it, so the project already depends on that.
+  preStop hook uses it, so the project already depends on that.
 - **The departing pod asks for its own promotion, slowly.** That preStop hook
-  asks Sentinel to fail over when the pod it runs on holds the master role, then
-  sleeps 31 seconds. Measured on the local kind rig, the promotion that follows a
-  pod deletion landed 2 seconds after the delete in one roll and 10 seconds after
-  it in another, and the pod went on answering writes until it landed.
+  asks a Sentinel for the master's address, through the Sentinel Service, so
+  whichever Sentinel answers. Where that address is the pod's own, it asks the
+  same Sentinel to fail over and then sleeps 31 seconds. Measured on the local
+  kind rig, the promotion that follows a pod deletion landed 2 seconds after the
+  delete in one roll and 10 seconds after it in another, and the pod went on
+  answering writes until it landed.
 - **A Sentinel asked to fail over switches quickly and demotes the old master
   when it gets round to it.** Measured on the rig, `SENTINEL FAILOVER` sent by
-  hand to a healthy failover had the old master reporting `role:slave` in 24
-  milliseconds. In two operator runs the old master still held the role 5 and 15
+  hand to a healthy `RedisFailover` had the old master reporting `role:slave`
+  in 24 milliseconds. In two operator runs the old master still held the role 5 and 15
   seconds later, while the Sentinels already monitored the promoted replica.
   Sentinel reconfigures a known instance on its own refresh, so how long that
   takes is not something the caller can read off the command.
@@ -203,8 +206,8 @@ because a reader needs one answer to the question rather than one per reason.
 
 **A master the operator cannot name is not replaced at all.** `GetMasterIP`
 answers with an address only where exactly one Redis reports the master role.
-Where it cannot, the operator has either lost sight of the failover or found two
-masters. Deleting a pod on that picture is the write loss this record exists to
+Where it cannot, the operator has either lost sight of the `RedisFailover` or
+found two masters. Deleting a pod on that picture is the write loss this record exists to
 stop, carried out on the one topology ADR-001 rule 1 says it must not act on.
 
 **A promotion the master ignores is recorded rather than left standing.**
@@ -222,20 +225,27 @@ promoted, and the refusal stands.
 A Sentinel that still names the paused master says nothing about what the others
 hold. Measured on the rig, one Sentinel kept the old address while the other two
 had already switched to the promoted replica, and stopping at that first answer
-left the failover with two masters until a person repaired it. The reply that
+left the `RedisFailover` with two masters until a person repaired it. The reply that
 decides the question is the one naming something else.
 
 **The pause outlives the operator's part in it.** `CLIENT PAUSE` carries its own
 window, and Redis lifts the pause when the window expires. An operator that stops
-between the pause and the delete therefore costs the failover the rest of the
-window and nothing after it, and nothing has to notice it stopped. The window
+between the pause and the delete therefore costs the `RedisFailover` the rest
+of the window and nothing after it, and nothing has to notice it stopped. The window
 covers the acknowledgement wait and the step-down wait with room to spare.
 
-**The deleted pod is a replica by the time it goes.** Its preStop hook finds that
-it does not hold the master role, so it asks for no failover and does not sleep
-its 31 seconds. Measured on the rig, the replacement pod was running two seconds
-after the delete. The roll as a whole takes about as long as it did, because the
-operator replaces one pod per reconcile and that pacing dominates.
+**The deleted pod is a replica by the time it goes.** Its preStop hook asks a
+Sentinel for the master's address and reads the promoted replica's. So it asks
+for no failover and does not sleep its 31 seconds. Measured on the rig, the
+replacement pod was running two seconds after the delete. The roll as a whole
+takes about as long, because the operator replaces one pod per reconcile and
+that pacing dominates.
+
+A Sentinel that has not yet learned of the promotion still names the pod being
+deleted. The hook reaches whichever Sentinel the Service sends it to. It can
+therefore ask that one to fail over a master that is already a replica. Nothing
+was measured taking that path. The `sleep 31` it would run outlives the 30 second
+grace period, so the pod is killed before it ends.
 
 ## Date
 

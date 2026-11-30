@@ -30,7 +30,7 @@ alternative, letting the master take writes again while Sentinel promotes a
 replica, is the write loss this release closes.
 
 What no client sees any more is a write answered and then discarded. Measured on
-a three-Redis failover behind HAProxy with a client writing every 200
+a `RedisFailover` of three Redis behind HAProxy with a client writing every 200
 milliseconds: the roll answered 997 of 1015 writes, timed out on 10 of them
 across 10 seconds, and discarded none.
 
