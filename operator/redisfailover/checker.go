@@ -163,7 +163,7 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 // See docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md, and ADR-001
 // for why a master the operator cannot name is left where it is.
 func (r *RedisFailoverHandler) handOverTheMaster(rf *redisfailoverv1.RedisFailover, masterIP string) error {
-	if hasNoWritesToHandOver(rf) {
+	if theMasterIsTheOnlyRedis(rf) {
 		return nil
 	}
 	if masterIP == "" {
@@ -176,9 +176,9 @@ func (r *RedisFailoverHandler) handOverTheMaster(rf *redisfailoverv1.RedisFailov
 	return r.rfHealer.HandOverTheMaster(masterIP, sentinelIPs, rf)
 }
 
-func hasNoWritesToHandOver(rf *redisfailoverv1.RedisFailover) bool {
-	const theMasterIsTheOnlyRedis = 1
-	return rf.Spec.Redis.Replicas <= theMasterIsTheOnlyRedis || rf.Bootstrapping()
+// A RedisFailover running one Redis has no replica to hand its writes to.
+func theMasterIsTheOnlyRedis(rf *redisfailoverv1.RedisFailover) bool {
+	return rf.Spec.Redis.Replicas <= 1
 }
 
 func (r *RedisFailoverHandler) resumeWrites(rf *redisfailoverv1.RedisFailover, masterIP string) {

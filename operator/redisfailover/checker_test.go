@@ -2061,3 +2061,32 @@ func TestAMasterTheOperatorCannotNameIsNotReplaced(t *testing.T) {
 	mrfh.AssertNotCalled(t, "HandOverTheMaster", mock.Anything, mock.Anything, rf)
 	mrfh.AssertNotCalled(t, "DeletePod", "rfr-test-0", rf)
 }
+
+// A RedisFailover replicating from bootstrapNode.host takes no writes of its
+// own, so it has nothing to hand over. Keeping the whole master branch behind
+// Bootstrapping is what holds the handover away from one.
+func TestABootstrappingFailoverHandsNothingOver(t *testing.T) {
+	assert := assert.New(t)
+
+	rf := generateRF(false, true)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{"1.1.1.1", "2.2.2.2"}, nil)
+	mrfc.On("CheckRedisSlavesReady", "1.1.1.1", rf).Once().Return(true, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.NoError(err)
+	assert.False(replacedMaster)
+	mrfc.AssertExpectations(t)
+	mrfc.AssertNotCalled(t, "GetMasterIP", rf)
+	mrfc.AssertNotCalled(t, "GetRedisesMasterPod", rf)
+	mrfh.AssertNotCalled(t, "HandOverTheMaster", mock.Anything, mock.Anything, rf)
+}

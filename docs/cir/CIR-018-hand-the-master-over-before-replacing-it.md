@@ -157,6 +157,14 @@ reads are the ones the operator measured, and Sentinel reads them on its own
 schedule. Asking for all of them costs nothing when replication is healthy,
 because `WAIT` returns as soon as they answer.
 
+**The replica count is read before the pause.** The count decides how many
+acknowledgements `WAIT` demands. Reading it first leaves a master unpaused where
+the handover then refuses, which is the case of no replica attached. The count
+covers the replicas attached to the master. Sentinel promotes from that same
+set, because it rejects a replica whose link to the master has been down. A
+replica that attaches between the count and the pause is either still syncing,
+which Sentinel rejects, or caught up to the frozen offset.
+
 **A refusal before the failover leaves the master serving and taking writes.**
 Nothing has been asked of Sentinel yet, so no promotion is under way and the
 master is the only instance that holds the role. The pod stays, so it has to go
