@@ -18,7 +18,7 @@ RUN apk --no-cache add \
 # a build that names no release fails here rather than installing one nobody
 # chose. The Makefile says what constrains the choice. See CIR-015.
 ARG MOCKERY_VERSION
-RUN GOBIN=/go/bin go install github.com/vektra/mockery/v2@v${MOCKERY_VERSION}
+RUN GOBIN=/go/bin go install github.com/vektra/mockery/v3@v${MOCKERY_VERSION}
 
 # The Kubernetes client, lister and informer code, and the CRD manifest. The
 # wrapper runs the generators out of a checkout of code-generator, compiling
