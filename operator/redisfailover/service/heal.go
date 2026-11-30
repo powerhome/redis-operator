@@ -32,30 +32,72 @@ type RedisFailoverHeal interface {
 	ResumeMasterWrites(ip string, rFailover *redisfailoverv1.RedisFailover) error
 }
 
-// Settled in docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md.
-// Tests shorten them.
-var (
-	writePauseWindow              = 40 * time.Second
-	replicaAcknowledgementTimeout = 2 * time.Second
-	masterStepsDownTimeout        = 20 * time.Second
-	masterStepsDownPoll           = 200 * time.Millisecond
+// Default timings for handing the master over, used when the corresponding
+// HandoverTimings value is unset. Settled in
+// docs/cir/CIR-017-hand-the-master-over-before-replacing-it.md.
+const (
+	DefaultWritePauseWindow              = 40 * time.Second
+	DefaultReplicaAcknowledgementTimeout = 2 * time.Second
+	DefaultMasterStepsDownTimeout        = 20 * time.Second
+	DefaultMasterStepsDownPoll           = 200 * time.Millisecond
 )
+
+// HandoverTimings bounds each step of handing the master over to a replica.
+type HandoverTimings struct {
+	WritePauseWindow              time.Duration
+	ReplicaAcknowledgementTimeout time.Duration
+	MasterStepsDownTimeout        time.Duration
+	MasterStepsDownPoll           time.Duration
+}
+
+func (t HandoverTimings) orDefaults() HandoverTimings {
+	if t.WritePauseWindow <= 0 {
+		t.WritePauseWindow = DefaultWritePauseWindow
+	}
+	if t.ReplicaAcknowledgementTimeout <= 0 {
+		t.ReplicaAcknowledgementTimeout = DefaultReplicaAcknowledgementTimeout
+	}
+	if t.MasterStepsDownTimeout <= 0 {
+		t.MasterStepsDownTimeout = DefaultMasterStepsDownTimeout
+	}
+	if t.MasterStepsDownPoll <= 0 {
+		t.MasterStepsDownPoll = DefaultMasterStepsDownPoll
+	}
+	return t
+}
+
+// HealerOption configures a RedisFailoverHealer.
+type HealerOption func(*RedisFailoverHealer)
+
+// WithHandoverTimings bounds each step of handing the master over. Every unset
+// field takes the Default beside it.
+func WithHandoverTimings(timings HandoverTimings) HealerOption {
+	return func(r *RedisFailoverHealer) {
+		r.handover = timings.orDefaults()
+	}
+}
 
 // RedisFailoverHealer is our implementation of RedisFailoverCheck interface
 type RedisFailoverHealer struct {
 	k8sService  k8s.Services
 	redisClient redis.Client
 	logger      log.Logger
+	handover    HandoverTimings
 }
 
 // NewRedisFailoverHealer creates an object of the RedisFailoverChecker struct
-func NewRedisFailoverHealer(k8sService k8s.Services, redisClient redis.Client, logger log.Logger) *RedisFailoverHealer {
+func NewRedisFailoverHealer(k8sService k8s.Services, redisClient redis.Client, logger log.Logger, opts ...HealerOption) *RedisFailoverHealer {
 	logger = logger.With("service", "redis.healer")
-	return &RedisFailoverHealer{
+	healer := &RedisFailoverHealer{
 		k8sService:  k8sService,
 		redisClient: redisClient,
 		logger:      logger,
+		handover:    HandoverTimings{}.orDefaults(),
 	}
+	for _, opt := range opts {
+		opt(healer)
+	}
+	return healer
 }
 
 func (r *RedisFailoverHealer) setMasterLabelIfNecessary(namespace string, pod v1.Pod) error {
@@ -376,11 +418,11 @@ func (r *RedisFailoverHealer) drainTheMaster(ip, port, password string, logger l
 		return errors.New("no replica is attached to the master, so no replica can hold its writes")
 	}
 
-	if err := r.redisClient.PauseWrites(ip, port, password, writePauseWindow); err != nil {
+	if err := r.redisClient.PauseWrites(ip, port, password, r.handover.WritePauseWindow); err != nil {
 		return err
 	}
 
-	acknowledged, err := r.redisClient.WaitForReplicas(ip, port, password, int(replicas), replicaAcknowledgementTimeout)
+	acknowledged, err := r.redisClient.WaitForReplicas(ip, port, password, int(replicas), r.handover.ReplicaAcknowledgementTimeout)
 	if err != nil {
 		return err
 	}
@@ -409,7 +451,7 @@ func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfai
 }
 
 func (r *RedisFailoverHealer) waitForTheMasterToStepDown(ip, port, password string, logger log.Logger) error {
-	deadline := time.Now().Add(masterStepsDownTimeout)
+	deadline := time.Now().Add(r.handover.MasterStepsDownTimeout)
 	for {
 		isMaster, err := r.redisClient.IsMaster(ip, port, password)
 		if err != nil {
@@ -420,9 +462,9 @@ func (r *RedisFailoverHealer) waitForTheMasterToStepDown(ip, port, password stri
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s still holds the master role %s after a sentinel took the failover", ip, masterStepsDownTimeout)
+			return fmt.Errorf("%s still holds the master role %s after a sentinel took the failover", ip, r.handover.MasterStepsDownTimeout)
 		}
-		time.Sleep(masterStepsDownPoll)
+		time.Sleep(r.handover.MasterStepsDownPoll)
 	}
 }
 
