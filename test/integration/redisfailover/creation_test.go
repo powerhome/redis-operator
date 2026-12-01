@@ -817,24 +817,69 @@ var aChangeOnlyThePodTemplateCarries = corev1.ResourceList{
 }
 
 type acknowledgedWrites struct {
-	mu       sync.Mutex
-	highest  int64
-	answers  int
-	refusals int
-	halt     chan struct{}
-	once     sync.Once
+	mu        sync.Mutex
+	highest   int64
+	previous  int64
+	answers   int
+	refusals  int
+	discarded []string
+	halt      chan struct{}
+	once      sync.Once
 }
 
 func (a *acknowledgedWrites) stop() {
 	a.once.Do(func() { close(a.halt) })
 }
 
+// answered records what INCR returned. One client increments the counter in
+// step, so every answer is higher than the answer before it. An answer that
+// is not says the counter lost a write it had already answered, which is
+// what a promotion discards and what no roll may do.
+//
+// The end value alone does not show this. A client that goes on incrementing
+// climbs back past where the counter fell from, so by the end of the roll it
+// reads higher than anything answered before the loss.
 func (a *acknowledgedWrites) answered(value int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.answers++
+	if value <= a.previous {
+		a.discarded = append(a.discarded, fmt.Sprintf("%d answered after %d", value, a.previous))
+	}
+	a.previous = value
 	if value > a.highest {
 		a.highest = value
+	}
+}
+
+// The counter the roll watches only shows a discarded write while the loss is
+// still the latest thing that happened to it. This test is what says the
+// watch reports one.
+func TestAWriteDiscardedMidRollIsReported(t *testing.T) {
+	tests := []struct {
+		name      string
+		answers   []int64
+		discarded int
+	}{
+		{name: "a counter that only climbs", answers: []int64{1, 2, 3, 4}, discarded: 0},
+		{name: "a gap where a write timed out but landed", answers: []int64{1, 3, 4}, discarded: 0},
+		{name: "a counter that falls back", answers: []int64{1, 2, 3, 2, 3, 4, 5}, discarded: 1},
+		{name: "a counter that answers the same value twice", answers: []int64{1, 2, 2}, discarded: 1},
+		{name: "a counter that falls back twice", answers: []int64{3, 1, 2, 3, 1}, discarded: 2},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			writes := &acknowledgedWrites{halt: make(chan struct{})}
+			for _, value := range test.answers {
+				writes.answered(value)
+			}
+
+			_, answers, _, discarded := writes.settle()
+
+			assert.Len(t, discarded, test.discarded)
+			assert.Equal(t, len(test.answers), answers)
+		})
 	}
 }
 
@@ -844,11 +889,11 @@ func (a *acknowledgedWrites) refused() {
 	a.refusals++
 }
 
-func (a *acknowledgedWrites) settle() (highest int64, answers, refusals int) {
+func (a *acknowledgedWrites) settle() (highest int64, answers, refusals int, discarded []string) {
 	a.stop()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.highest, a.answers, a.refusals
+	return a.highest, a.answers, a.refusals, append([]string(nil), a.discarded...)
 }
 
 func (c *clients) haproxyAddressTheNodeCanReach(t *testing.T) string {
@@ -969,11 +1014,12 @@ func (c *clients) testRedisTemplateRollsOut(t *testing.T) {
 	assert.NoError(err, "the roll should leave exactly one master")
 	assert.Len(masters, 1, "only one master expected after the roll")
 
-	highest, answers, refusals := writes.settle()
+	highest, answers, refusals, discarded := writes.settle()
 	t.Logf("the client was answered %d times, refused %d times, and held %d", answers, refusals, highest)
 	require.Positive(t, answers, "the client should have been answered during the roll")
+	assert.Empty(discarded, "the roll discarded writes the master had answered")
 	assert.GreaterOrEqual(c.counterThroughHaproxy(t, password), highest,
-		"the roll discarded a write the master had answered")
+		"the roll left the counter below a value it had answered")
 }
 
 // A Sentinel set is created with OnDelete, so the controller will not replace a
