@@ -119,9 +119,6 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 		if err != nil {
 			return false, err
 		}
-		// A roll that stops at the master stops for as long as its reason lasts,
-		// and each refusal below says so only in the log.
-		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, nil)
 		if masterRevision != ssUR || waitingOnResize[master] {
 			// Deleting the master is a failover, and only the Sentinels can carry
 			// one out. A replica that reports itself synced is not enough: it has
@@ -158,8 +155,14 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 				r.resumeWrites(rf, masterIP)
 				return false, err
 			}
+			setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, nil)
 			return true, nil
 		}
+		// Every refusal above returns, so reaching here is a master that already
+		// runs the pod template the rest of the RedisFailover does. A roll that
+		// stops at the master stops for as long as its reason lasts, and each
+		// refusal says so only in the log.
+		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, nil)
 	}
 
 	return false, nil

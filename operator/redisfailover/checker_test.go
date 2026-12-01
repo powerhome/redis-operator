@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -2123,4 +2125,111 @@ func TestABootstrappingFailoverHandsNothingOver(t *testing.T) {
 	mrfc.AssertNotCalled(t, "GetMasterIP", rf)
 	mrfc.AssertNotCalled(t, "GetRedisesMasterPod", rf)
 	mrfh.AssertNotCalled(t, "HandOverTheMaster", mock.Anything, mock.Anything, rf)
+}
+
+// heldBackCounts reads the two series the MASTER_HELD_BACK indicator writes,
+// so a pass that counts against both of them is visible.
+func heldBackCounts(t *testing.T, registry *prometheus.Registry) (healthy, unhealthy float64) {
+	t.Helper()
+
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != "redis_operator_controller_redis_checks_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			indicator, status := "", ""
+			for _, label := range metric.GetLabel() {
+				switch label.GetName() {
+				case "indicator":
+					indicator = label.GetValue()
+				case "status":
+					status = label.GetValue()
+				}
+			}
+			if indicator != metrics.MASTER_HELD_BACK {
+				continue
+			}
+			switch status {
+			case metrics.STATUS_HEALTHY:
+				healthy += metric.GetCounter().GetValue()
+			case metrics.STATUS_UNHEALTHY:
+				unhealthy += metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return healthy, unhealthy
+}
+
+// The indicator answers one question, so each pass counts against one of its
+// two statuses. A pass counted both ways leaves a ratio of the two reading
+// half held back however long the roll stays stuck.
+func TestAHeldBackMasterIsCountedOnlyAsUnhealthy(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("1", nil)
+	mrfc.On("CheckSentinelsCanFailover", rf, "").Once().Return(nil)
+	mrfc.On("GetSentinelsIPs", rf).Once().Return([]string{"9.9.9.9"}, nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+	mrfh.On("HandOverTheMaster", master, []string{"9.9.9.9"}, rf).Once().Return(errors.New("2.2.2.2 (4096 bytes behind)"))
+	mrfh.On("ResumeMasterWrites", master, rf).Once().Return(nil)
+
+	registry := prometheus.NewRegistry()
+	recorder := metrics.NewRecorder("redis_operator", registry)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, recorder, log.Dummy)
+
+	_, err := handler.UpdateRedisesPods(rf)
+	assert.NoError(err)
+
+	healthy, unhealthy := heldBackCounts(t, registry)
+	assert.Equal(float64(1), unhealthy, "a held-back master should count as unhealthy")
+	assert.Equal(float64(0), healthy, "a held-back master should not also count as healthy")
+}
+
+// A master already running the pod template the rest of the RedisFailover
+// runs was not held back, which is what gives the unhealthy count something
+// to be read against.
+func TestAMasterThatNeedsNoReplacementIsCountedHealthy(t *testing.T) {
+	assert := assert.New(t)
+
+	master := "1.1.1.1"
+	rf := generateRF(false, false)
+
+	mrfc := &mRFService.RedisFailoverCheck{}
+	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, "2.2.2.2"}, nil)
+	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
+	mrfc.On("CheckRedisSlavesReady", "2.2.2.2", rf).Once().Return(true, nil)
+	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
+	mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+	mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("2", nil)
+
+	mrfh := &mRFService.RedisFailoverHeal{}
+
+	registry := prometheus.NewRegistry()
+	recorder := metrics.NewRecorder("redis_operator", registry)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, recorder, log.Dummy)
+
+	replacedMaster, err := handler.UpdateRedisesPods(rf)
+	assert.NoError(err)
+	assert.False(replacedMaster)
+
+	healthy, unhealthy := heldBackCounts(t, registry)
+	assert.Equal(float64(1), healthy, "a master needing no replacement should count as healthy")
+	assert.Equal(float64(0), unhealthy)
+	mrfh.AssertNotCalled(t, "HandOverTheMaster", master, mock.Anything, rf)
 }
