@@ -45,13 +45,18 @@ Stop a rolling replacement discarding writes the master already answered.
 - THEN the pod is not deleted and writes stay paused until the window expires,
   because a Sentinel that did not answer may have accepted it
 
-- GIVEN a master that keeps the master role after a Sentinel took the failover
-- WHEN the Sentinels monitor another instance that holds the master role
-- THEN the operator makes the paused master a replica of it, and the roll carries
-  on
+- GIVEN a Sentinel that promoted a replica
+- WHEN the paused master still reports the master role
+- THEN the operator makes it a replica of the promoted instance rather than
+  waiting for Sentinel to demote it, and the roll carries on
+
+- GIVEN a promotion the operator reads only after the pause has expired
+- WHEN the master is taking writes again
+- THEN it is left as it is, because making it a replica would discard the writes
+  it answered in between
 
 - GIVEN a master that keeps the master role after a Sentinel took the failover
-- WHEN the Sentinels still monitor that master
+- WHEN no Sentinel monitors another instance that holds the role
 - THEN the pod is not deleted, writes stay paused until the window expires, and
   the pass ends without pointing the Sentinels at the paused master
 
@@ -105,33 +110,48 @@ through the Sentinel Service, so whichever Sentinel answers. Where that address
 is the pod's own, it asks the same Sentinel to fail over and then sleeps 31
 seconds. Measured on the local kind rig, the promotion that follows a pod
 deletion landed 2 seconds after the delete in one roll and 10 seconds after it
-in another, and the pod went on answering writes until it landed. - **A Sentinel
-asked to fail over switches quickly and demotes the old master when it gets
-round to it.** Measured on the rig, `SENTINEL FAILOVER` sent by hand to a
-healthy `RedisFailover` had the old master reporting `role:slave` in 24
-milliseconds. In two operator runs the old master still held the role 5 and 15
-seconds later, while the Sentinels already monitored the promoted replica.
-Sentinel reconfigures a known instance on its own refresh, so how long that
-takes is not something the caller can read off the command. - **`CLIENT PAUSE`
-in `WRITE` mode leaves everything else working.** Measured on the rig while a
-master was paused: a read answered, `INFO replication` answered `role:master`,
-which is what HAProxy's health check reads, and `WAIT` returned the full count
-of replicas. Redis lifts the pause when its window expires. - **`CLIENT PAUSE`
-in `WRITE` mode needs Redis 6.2.** The mode argument arrived in 6.2, along with
-`CLIENT UNPAUSE`. An older Redis answers `ERR syntax error`, so the handover
-refuses and the master keeps its old pod template until someone raises the
-image. This project supports Redis 7 and higher. - **`WAIT` answers for the
+in another, and the pod went on answering writes until it landed. - **A paused
+master cannot take the demotion Sentinel sends it.** Sentinel puts its hello
+`PUBLISH` on the same connection it issues commands on, and `CLIENT PAUSE ...
+WRITE` holds a `PUBLISH`, so everything queued behind it waits with it. The
+`REPLICAOF` that demotes the old master is in that queue. Measured against redis
+8.12 with one Sentinel and the shipped 40 second window: `SENTINEL FAILOVER` was
+accepted at once. Sentinel logged `+switch-master` within about a second, and
+then `+convert-to-slave`. The old master went on answering `role:master` until
+the pause expired at 40.4 seconds. Sent by hand to an unpaused master, the same
+command had it reporting `role:slave` in 24 milliseconds. So a paused master
+reports the role it is losing for as long as it is paused. The operator cannot
+learn of the promotion by asking it. - **`CLIENT PAUSE` in `WRITE` mode holds
+more than writes.** Measured on the rig while a master was paused: a read
+answered, `INFO replication` answered `role:master`, which is what HAProxy's
+health check reads, and `WAIT` returned the full count of replicas. `PUBLISH`
+does not answer, because Redis holds the commands that may reach a replica as
+well as the ones that write. Measured against redis 8.12, a `PUBLISH` sent into
+a 3 second pause was answered after 3 seconds, while `PING` and `INFO` answered
+in milliseconds. Redis lifts the pause when its window expires. - **`CLIENT
+PAUSE` in `WRITE` mode needs Redis 6.2.** The mode argument arrived in 6.2,
+along with `CLIENT UNPAUSE`. An older Redis answers `ERR syntax error`, so the
+handover refuses and the master keeps its old pod template until someone raises
+the image. This project supports Redis 7 and higher. - **`WAIT` answers for the
 connection that calls it.** It waits for the replicas to reach the calling
 connection's own write offset. A connection that has written nothing carries
 offset zero, so `WAIT` is answered at once with the count of replicas attached,
 whatever those replicas hold. Measured against redis 8.12 with a replica stopped
 at offset 0 and its master at 5054: `WAIT 1 2000` answered 1, in 20
 milliseconds. The operator writes nothing, so `WAIT` tells it nothing. - **A
-replica refuses a write.** The old master answers `-READONLY` from the moment
-Sentinel demotes it, so no client can be told a write is durable after that. -
-**A client sees a paused write as a slow write.** It is answered when the pause
-lifts, or it fails with the client's own read timeout, which for a Rails
-application on `redis-client` is one second by default.
+paused master looks unreachable to its Sentinels.** Their `PING` queues behind
+the held `PUBLISH` on the same connection. A pause longer than
+`down-after-milliseconds` therefore has them declare the master down. Measured
+against redis 8.12: `+sdown` for the paused instance. The spec default is 5000
+milliseconds and the drain allowance is 2000, so the shipped settings leave
+room. A `RedisFailover` that lowers it near the drain allowance can have the
+Sentinels start a failover of their own while the operator is still draining.
+The examples in `docs/README.md` show 2000. - **A replica refuses a write.** The
+old master answers `-READONLY` from the moment Sentinel demotes it, so no client
+can be told a write is durable after that. - **A client sees a paused write as a
+slow write.** It is answered when the pause lifts, or it fails with the client's
+own read timeout, which for a Rails application on `redis-client` is one second
+by default.
 
 ## Decisions
 
@@ -223,13 +243,25 @@ only what was true while the master was still answering. A replica that attaches
 in between is either still taking its first copy, which Sentinel rejects, or
 caught up to the offset the pause froze.
 
-**A replica taking its first copy of the dataset is not waited for.** Sentinel
-does not promote one, so the master's writes do not have to reach it. Waiting
-would hold the master back for as long as the copy takes. Such a replica reports
-offset 0. A master that has answered nothing holds the same offset, so the two
-read alike. The state Redis reports for the replica is what tells them apart.
-Where every replica is in that state the handover refuses, because Sentinel has
-nothing to promote.
+**A replica taking its first copy of the dataset is not waited for.** It holds
+none of the master's stream, so waiting would hold the master back for as long
+as the copy takes. No wait can make it hold those writes. Such a replica
+reports offset 0. A master that has answered nothing holds the same offset, so
+the two read alike. The state Redis reports for the replica is what tells them
+apart.
+
+Sentinel will promote such a replica, which rules out resting the exemption on
+Sentinel declining to. Measured against redis 8.12: a master holding one key,
+one replica in `wait_bgsave` reported by Sentinel as `master-link-status err`,
+and `SENTINEL FAILOVER` selected and promoted it. The promoted instance held an
+empty dataset.
+
+What keeps that from happening is Sentinel's own ranking, which takes the
+highest replication offset among the replicas it considers. A replica taking a
+first copy reports an offset near zero, so a replica that is level outranks it.
+The operator depends on that ranking, not on a refusal. Where every replica is
+taking a first copy the handover refuses before pausing anything, because the
+ranking then has nothing to prefer.
 
 **A refusal before the failover leaves the master serving and taking writes.**
 Nothing has been asked of Sentinel yet, so no promotion is under way and the
@@ -270,15 +302,30 @@ Sentinel that monitors an instance does not demote it. Left alone, the Sentinel
 that ran the failover demotes the master on its next refresh, and nothing needs
 repair.
 
+**The promotion is read from the Sentinels, not from the master.** The master is
+paused, and a paused master cannot take the demotion. Asking it whether it still
+holds the role therefore measures the pause, not the promotion. The operator
+asks the Sentinels which instance they monitor in its place, and makes the
+master a replica of that instance itself. ADR-001 keeps the choice of replica
+with Sentinel, and this records the choice Sentinel made rather than making one.
+
+Waiting for the master to report the role first, and reading the Sentinels only
+once that wait failed, spends the whole step-down allowance. It spends it on an
+answer that cannot arrive. For those seconds the paused master and the promoted
+replica both answer `role:master`, which is what HAProxy's health check reads.
+Its backend is `balance first`, so a client can be sent to the paused instance
+and have its writes held there. The master still loses no acknowledged write,
+since it is paused throughout. What it costs is the time and the stall.
+
 **A master that does not answer has not stepped down.** The step-down wait asks
 again until its deadline. One reset connection is not evidence that the
 promotion failed, and giving up on it abandons a promotion that is still under
 way.
 
 **The pause bounds every step inside it.** The drain reports the moment Redis
-lifts the pause, and both the step-down wait and the record of a promotion the
-master ignored stop there. Arithmetic over the four timings would say the same
-thing while the defaults hold, and nothing about a caller that sets its own.
+lifts the pause, and the wait for a replica to hold the role stops there.
+Arithmetic over the four timings would say the same thing while the defaults
+hold, and nothing about a caller that sets its own.
 
 **A master held back is a metric, not only a log line.** A refusal says so
 every pass in the operator's log, which is not where a RedisFailover's owner
@@ -293,16 +340,18 @@ Where it cannot, the operator has either lost sight of the `RedisFailover` or
 found two masters. Deleting a pod on that picture is the write loss this record exists to
 stop, carried out on the one topology ADR-001 rule 1 says it must not act on.
 
-**A promotion the master ignores is recorded rather than left standing.**
-Measured on the rig: a Sentinel accepted the failover, promoted a replica, and
-did not demote the master, which left two instances holding the role. The
-operator's own refusal would leave it that way, and `GetNumberMasters` fails
-closed on more than one master, so a person would have to repair it. Where the
-Sentinels monitor another instance and that instance holds the master role, the
-operator makes the paused master its replica. That is recording what Sentinel
-decided, which ADR-001 allows it, and the paused master cannot have answered a
-write in the meantime. Where no Sentinel monitors anything else, nothing was
-promoted, and the refusal stands with the writes still paused.
+**A promotion the master has not acted on is recorded rather than left
+standing.** A paused master has not acted on any promotion, so this is every
+handover rather than an exception. Measured on the rig: a Sentinel accepted the
+failover, promoted a replica, and did not demote the master, which left two
+instances holding the role. The operator's own refusal would leave it that way.
+`GetNumberMasters` fails closed on more than one master, so a person would have
+to repair it. Where the Sentinels monitor another instance and that instance
+holds the master role, the operator makes the paused master its replica. That is
+recording what Sentinel decided, which ADR-001 allows it, and the paused master
+cannot have answered a write in the meantime. Where no Sentinel monitors
+anything else, nothing was promoted, and the refusal stands with the writes
+still paused.
 
 **Every Sentinel is asked about the promotion, not the first one that answers.**
 A Sentinel that still names the paused master says nothing about what the others

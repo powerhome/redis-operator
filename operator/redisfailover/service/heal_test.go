@@ -582,6 +582,14 @@ func aDrainedMaster(mr *mRedisService.Client) {
 	mr.On("IsMaster", "0.0.0.0", "0", "").Return(true, nil)
 }
 
+func aHealerWithAStepDownWaitLongerThanTheTest(mr *mRedisService.Client) *rfservice.RedisFailoverHealer {
+	return rfservice.NewRedisFailoverHealer(&mK8SService.Services{}, mr, log.DummyLogger{},
+		rfservice.WithHandoverTimings(rfservice.HandoverTimings{
+			MasterStepsDownTimeout: 30 * time.Second,
+			MasterStepsDownPoll:    5 * time.Millisecond,
+		}))
+}
+
 func aHealerWithAShortStepDownWait(mr *mRedisService.Client) *rfservice.RedisFailoverHealer {
 	return rfservice.NewRedisFailoverHealer(&mK8SService.Services{}, mr, log.DummyLogger{},
 		rfservice.WithHandoverTimings(rfservice.HandoverTimings{
@@ -718,6 +726,7 @@ func TestHandOverTheMasterWaitsOutAMasterThatDoesNotAnswer(t *testing.T) {
 	aPromotionUnderWay(mr)
 	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Return(false, errors.New("read tcp 0.0.0.0:6379: connection reset by peer"))
 	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Return(false, nil)
+	mr.On("GetSentinelMonitor", "1.1.1.1", "26379").Return("0.0.0.0", "0", nil)
 
 	healer := aHealerWithAShortStepDownWait(mr)
 
@@ -886,7 +895,11 @@ func TestHandOverTheMasterRefusesWithNoSentinelRunning(t *testing.T) {
 	assert.Contains(err.Error(), "no sentinel is running")
 }
 
-func TestHandOverTheMasterRecordsAPromotionTheMasterIgnored(t *testing.T) {
+// A paused master cannot take the demotion Sentinel sends it, so the operator
+// reads the promotion from the Sentinels and records it. Waiting for the master
+// to report the role instead waits out the whole step-down allowance, which it
+// spends on an answer that cannot arrive until the pause expires.
+func TestHandOverTheMasterRecordsThePromotionWithoutWaitingOutTheStepDown(t *testing.T) {
 	assert := assert.New(t)
 
 	mr := &mRedisService.Client{}
@@ -895,10 +908,42 @@ func TestHandOverTheMasterRecordsAPromotionTheMasterIgnored(t *testing.T) {
 	mr.On("IsMaster", "3.3.3.3", "6379", "").Once().Return(true, nil)
 	mr.On("MakeSlaveOfWithPort", "0.0.0.0", "0", "3.3.3.3", "6379", "").Once().Return(nil)
 
-	healer := aHealerWithAShortStepDownWait(mr)
+	healer := aHealerWithAStepDownWaitLongerThanTheTest(mr)
 
+	start := time.Now()
 	assert.NoError(healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, generateRF()))
+	assert.Less(time.Since(start), time.Second, "the handover should record the promotion rather than wait for the master to report it")
 	mr.AssertExpectations(t)
+}
+
+// The master takes writes again when the pause expires, so a promotion found
+// after that moment is not recorded: making the master a replica then discards
+// every write it answered in between.
+func TestHandOverTheMasterLeavesAResumedMasterAloneWhenThePromotionArrivesLate(t *testing.T) {
+	assert := assert.New(t)
+
+	mr := &mRedisService.Client{}
+	mr.On("GetReplicationProgress", "0.0.0.0", "0", "").Return(replicasLevelWith(5054), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", 20*time.Millisecond).Once().Return(nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(nil)
+	mr.On("IsMaster", "0.0.0.0", "0", "").Return(true, nil)
+	// The sentinel names the master on the first poll and the promoted replica on
+	// the second, by which time the pause has expired.
+	mr.On("GetSentinelMonitor", "1.1.1.1", "26379").Once().Return("0.0.0.0", "0", nil)
+	mr.On("GetSentinelMonitor", "1.1.1.1", "26379").Once().Return("3.3.3.3", "6379", nil)
+	mr.On("IsMaster", "3.3.3.3", "6379", "").Once().Return(true, nil)
+
+	healer := rfservice.NewRedisFailoverHealer(&mK8SService.Services{}, mr, log.DummyLogger{},
+		rfservice.WithHandoverTimings(rfservice.HandoverTimings{
+			WritePauseWindow:       20 * time.Millisecond,
+			MasterStepsDownTimeout: 5 * time.Second,
+			MasterStepsDownPoll:    40 * time.Millisecond,
+		}))
+
+	err := healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, generateRF())
+	assert.ErrorIs(err, rfservice.ErrPromotionUnderWay)
+	assert.Contains(err.Error(), "took writes again")
+	mr.AssertNotCalled(t, "MakeSlaveOfWithPort", "0.0.0.0", "0", "3.3.3.3", "6379", "")
 }
 
 func TestHandOverTheMasterRefusesWhereNothingWasPromoted(t *testing.T) {
@@ -906,13 +951,13 @@ func TestHandOverTheMasterRefusesWhereNothingWasPromoted(t *testing.T) {
 
 	mr := &mRedisService.Client{}
 	aDrainedMaster(mr)
-	mr.On("GetSentinelMonitor", "1.1.1.1", "26379").Once().Return("0.0.0.0", "0", nil)
+	mr.On("GetSentinelMonitor", "1.1.1.1", "26379").Return("0.0.0.0", "0", nil)
 
 	healer := aHealerWithAShortStepDownWait(mr)
 
 	err := healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1"}, generateRF())
 	assert.ErrorIs(err, rfservice.ErrPromotionUnderWay)
-	assert.Contains(err.Error(), "still holds the master role")
+	assert.Contains(err.Error(), "no sentinel monitors a replica of 0.0.0.0")
 	mr.AssertNotCalled(t, "MakeSlaveOfWithPort", "0.0.0.0", "0", mock.Anything, mock.Anything, "")
 }
 

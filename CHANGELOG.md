@@ -13,9 +13,10 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 
 A rolling replacement of the Redis pods keeps the writes the master answered.
 The operator stops the master taking writes, waits until its replicas have
-acknowledged everything it answered, asks a Sentinel to promote one of them, and
-deletes the pod once the old master reports itself a replica. A replica that
-stays behind holds the master back rather than losing its writes.
+acknowledged everything it answered, and asks a Sentinel to promote one of them.
+It then reads from the Sentinels which instance they monitor in the master's
+place, makes the paused master a replica of it, and deletes the pod. A replica
+that stays behind holds the master back rather than losing its writes.
 
 What a client sees while that happens depends on when it writes. A write the
 master answered before the pause stays on the new master. A write sent inside

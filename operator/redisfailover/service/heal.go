@@ -366,13 +366,12 @@ func (r *RedisFailoverHealer) DeletePod(podName string, rFailover *redisfailover
 	return r.k8sService.DeletePod(rFailover.Namespace, podName)
 }
 
-// HandOverTheMaster returns once a Sentinel has promoted one of the master's
-// replicas and the master reports itself a replica. Writes are still paused when
-// it returns, and ResumeMasterWrites lifts the pause. It refuses where a replica
-// does not acknowledge in time, where every Sentinel refuses the failover, and
-// where the master keeps the role. An error wrapping ErrPromotionUnderWay says
-// a Sentinel may be promoting a replica, and the caller leaves writes paused.
-// See
+// HandOverTheMaster returns once a replica holds the master role and the master
+// does not. Writes are still paused when it returns, and ResumeMasterWrites
+// lifts the pause. It refuses where a replica does not acknowledge in time,
+// where every Sentinel refuses the failover, and where no replica takes the
+// role. An error wrapping ErrPromotionUnderWay says a Sentinel may be promoting
+// a replica, and the caller leaves writes paused. See
 // docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md.
 func (r *RedisFailoverHealer) HandOverTheMaster(ip string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
 	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
@@ -389,46 +388,68 @@ func (r *RedisFailoverHealer) HandOverTheMaster(ip string, sentinelIPs []string,
 	if err := r.askForAFailover(sentinelIPs, rf); err != nil {
 		return err
 	}
-	if err := r.waitForTheMasterToStepDown(ip, port, password, pauseEnds, logger); err != nil {
-		if err := r.recordAPromotionTheMasterIgnored(ip, port, password, sentinelIPs, rf, pauseEnds, err, logger); err != nil {
-			return fmt.Errorf("%w: %w", ErrPromotionUnderWay, err)
-		}
+	if err := r.waitForAReplicaToHoldTheRole(ip, port, password, sentinelIPs, rf, pauseEnds, logger); err != nil {
+		return fmt.Errorf("%w: %w", ErrPromotionUnderWay, err)
 	}
 	return nil
 }
 
-// recordAPromotionTheMasterIgnored makes the paused master a replica of
-// whatever the Sentinels monitor instead of it, and answers with the caller's
-// own error where they still monitor it. See
-// docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md, and ADR-001 for
-// what the operator may record.
-func (r *RedisFailoverHealer) recordAPromotionTheMasterIgnored(ip, port, password string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover, pauseEnds time.Time, stepDown error, logger log.Logger) error {
+func (r *RedisFailoverHealer) waitForAReplicaToHoldTheRole(ip, port, password string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover, pauseEnds time.Time, logger log.Logger) error {
 	sentinelPort := rf.Spec.Sentinel.Port.ToString()
+	start := time.Now()
+	deadline := start.Add(r.handover.MasterStepsDownTimeout)
+	if deadline.After(pauseEnds) {
+		deadline = pauseEnds
+	}
+
+	var unanswered error
+	for {
+		isMaster, err := r.redisClient.IsMaster(ip, port, password)
+		if err == nil && !isMaster {
+			logger.Infof("Master %s has stepped down and a replica holds its writes", ip)
+			return nil
+		}
+		unanswered = err
+
+		if promotedIP, promotedPort, promoted := r.promotedInsteadOf(ip, sentinelIPs, sentinelPort, password); promoted {
+			if theMasterIsTakingWritesAgain(pauseEnds) {
+				return fmt.Errorf("%s holds the master role, and %s took writes again before the operator could make it a replica", promotedIP, ip)
+			}
+			if err := r.redisClient.MakeSlaveOfWithPort(ip, port, promotedIP, promotedPort, password); err != nil {
+				return fmt.Errorf("%s holds the master role, and %s could not be made its replica: %w", promotedIP, ip, err)
+			}
+			logger.Infof("The sentinels monitor %s, so %s is now its replica", promotedIP, ip)
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			waited := time.Since(start).Round(time.Millisecond)
+			if unanswered != nil {
+				return fmt.Errorf("%s did not say whether it still holds the master role, across %s: %w", ip, waited, unanswered)
+			}
+			return fmt.Errorf("no sentinel monitors a replica of %s that holds the master role, across %s", ip, waited)
+		}
+		time.Sleep(r.handover.MasterStepsDownPoll)
+	}
+}
+
+func theMasterIsTakingWritesAgain(pauseEnds time.Time) bool {
+	return time.Now().After(pauseEnds)
+}
+
+func (r *RedisFailoverHealer) promotedInsteadOf(ip string, sentinelIPs []string, sentinelPort, password string) (string, string, bool) {
 	for _, sentinelIP := range sentinelIPs {
-		// Past the pause the master answers writes again, and making it a
-		// replica would discard them. A failover that needs repair is visible;
-		// a discarded write is not.
-		if time.Now().After(pauseEnds) {
-			return stepDown
-		}
 		promotedIP, promotedPort, err := r.redisClient.GetSentinelMonitor(sentinelIP, sentinelPort)
-		if err != nil {
-			continue
-		}
-		if promotedIP == ip {
+		if err != nil || promotedIP == ip {
 			continue
 		}
 		promoted, err := r.redisClient.IsMaster(promotedIP, promotedPort, password)
 		if err != nil || !promoted {
 			continue
 		}
-		if err := r.redisClient.MakeSlaveOfWithPort(ip, port, promotedIP, promotedPort, password); err != nil {
-			return fmt.Errorf("%w, and %s could not be made its replica: %w", stepDown, ip, err)
-		}
-		logger.Infof("Sentinel %s monitors %s, so %s is now its replica", sentinelIP, promotedIP, ip)
-		return nil
+		return promotedIP, promotedPort, true
 	}
-	return stepDown
+	return "", "", false
 }
 
 // drainTheMaster stops the master taking writes and returns once its replicas
@@ -544,34 +565,6 @@ func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfai
 		return fmt.Errorf("%w: %s did not say whether it accepted the failover", ErrPromotionUnderWay, strings.Join(unanswered, "; "))
 	}
 	return fmt.Errorf("every sentinel refused to promote a replica (%s)", strings.Join(refusals, "; "))
-}
-
-func (r *RedisFailoverHealer) waitForTheMasterToStepDown(ip, port, password string, pauseEnds time.Time, logger log.Logger) error {
-	start := time.Now()
-	deadline := start.Add(r.handover.MasterStepsDownTimeout)
-	if deadline.After(pauseEnds) {
-		deadline = pauseEnds
-	}
-	var unanswered error
-	for {
-		isMaster, err := r.redisClient.IsMaster(ip, port, password)
-		if err == nil && !isMaster {
-			logger.Infof("Master %s has stepped down and a replica holds its writes", ip)
-			return nil
-		}
-		// A Redis that does not answer has not been shown to have stepped down,
-		// so the wait runs to its deadline. Concluding from one failed answer
-		// abandons a promotion that is still under way.
-		unanswered = err
-		if time.Now().After(deadline) {
-			waited := time.Since(start).Round(time.Millisecond)
-			if unanswered != nil {
-				return fmt.Errorf("%s did not say whether it still holds the master role, across %s: %w", ip, waited, unanswered)
-			}
-			return fmt.Errorf("%s still holds the master role %s after a sentinel took the failover", ip, waited)
-		}
-		time.Sleep(r.handover.MasterStepsDownPoll)
-	}
 }
 
 // ResumeMasterWrites lets a master take writes again. It is safe to call on a
