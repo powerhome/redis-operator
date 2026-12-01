@@ -69,3 +69,47 @@ func TestIsServerRejection(t *testing.T) {
 		})
 	}
 }
+
+// A Sentinel refuses a second failover for a master it is already failing
+// over, so this reply is the one refusal that says a promotion is happening.
+// The text is what redis 8.12 answered a SENTINEL FAILOVER issued while one
+// was under way.
+func TestIsFailoverUnderWay(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "a sentinel already promoting a replica",
+			err:  serverReply("INPROG Failover already in progress."),
+			want: true,
+		},
+		{
+			name: "a sentinel with no replica worth promoting",
+			err:  serverReply("NOGOODSLAVE No suitable replica to promote."),
+			want: false,
+		},
+		{
+			name: "a sentinel that does not monitor the master",
+			err:  serverReply("ERR No such master with that name"),
+			want: false,
+		},
+		{
+			name: "a sentinel that never answered",
+			err:  errors.New("dial tcp 1.1.1.1:26379: i/o timeout"),
+			want: false,
+		},
+		{
+			name: "no error at all",
+			err:  nil,
+			want: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, redis.IsFailoverUnderWay(test.err))
+		})
+	}
+}

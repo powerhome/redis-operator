@@ -521,15 +521,20 @@ func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfai
 		if err == nil {
 			return nil
 		}
-		// A reply refuses the failover and leaves nothing in motion, so the next
-		// Sentinel is still worth asking and this one has promoted nothing.
-		// Anything else leaves the request unaccounted for: Sentinel answers
-		// SENTINEL FAILOVER once it has accepted the failover, so a request that
-		// never arrived and an answer that never came back read the same here.
+		// A Sentinel already promoting a replica refuses the command while doing
+		// what the command asked for, and no other Sentinel has to be asked.
+		if redis.IsFailoverUnderWay(err) {
+			return fmt.Errorf("%w: %s is already promoting one", ErrPromotionUnderWay, sentinelIP)
+		}
+		// Any other reply refuses the failover and leaves nothing in motion, so
+		// this Sentinel promoted nothing and the next is still worth asking.
 		if redis.IsServerRejection(err) {
 			refusals = append(refusals, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
 			continue
 		}
+		// What is left leaves the request unaccounted for. Sentinel answers
+		// SENTINEL FAILOVER once it has accepted the failover, so a request that
+		// never arrived and an answer that never came back read the same here.
 		unanswered = append(unanswered, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
 	}
 	// Where no Sentinel accepted and one was never heard from, the master stays

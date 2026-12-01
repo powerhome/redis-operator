@@ -31,10 +31,11 @@ expires, 40 seconds by default, and the master answers reads throughout. The
 alternative, letting the master take writes again while Sentinel promotes a
 replica, is the write loss this release closes.
 
-What no client sees any more is a write answered and then discarded. Measured on
-a `RedisFailover` of three Redis behind HAProxy with a client writing every 200
-milliseconds: the roll discarded none of the 997 writes it answered. Ten more
-writes timed out, across 10 seconds.
+What no client sees any more is a write answered and then discarded. The
+integration suite rolls a `RedisFailover` of three Redis behind HAProxy while a
+client increments a counter every 100 milliseconds. It fails on any answer that
+is not higher than the answer before it. Across that roll the client was
+answered 1041 times and refused 5 times, and lost nothing.
 
 The `rfrm-<name>` master Service still points at the old master until the
 operator relabels the pods on its next reconcile, so a client on that path still

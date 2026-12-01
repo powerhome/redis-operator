@@ -741,6 +741,18 @@ func IsServerRejection(err error) bool {
 	return errors.As(err, &reply)
 }
 
+// The reply a Sentinel gives to a failover it will not start because it is
+// already running one for that master.
+const failoverInProgressReply = "INPROG"
+
+// IsFailoverUnderWay reports whether a Sentinel replied that it is already
+// promoting a replica of the master it was asked about. The reply refuses the
+// command, and it says the promotion the command asked for is happening, so a
+// caller reading every refusal as nothing in motion has this one backwards.
+func IsFailoverUnderWay(err error) bool {
+	return err != nil && strings.Contains(err.Error(), failoverInProgressReply)
+}
+
 func getRedisError(err error) string {
 	if strings.Contains(err.Error(), noAuthReply) {
 		return metrics.NOAUTH

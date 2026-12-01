@@ -35,6 +35,11 @@ Stop a rolling replacement discarding writes the master already answered.
 - THEN the master takes writes again and keeps serving, and the operator says
   what each Sentinel answered
 
+- GIVEN a Sentinel already promoting a replica of that master
+- WHEN the operator asks it to promote one
+- THEN the pod is not deleted and writes stay paused until the window expires,
+  and no other Sentinel is asked
+
 - GIVEN a Sentinel that never answers the request to promote a replica
 - WHEN no other Sentinel accepts that request either
 - THEN the pod is not deleted and writes stay paused until the window expires,
@@ -171,7 +176,7 @@ constraint above records. The rig measured no loss while the operator called it.
 On a healthy link the pause and Sentinel's own promotion latency are enough to
 produce that, because replication drains while both run. Neither covers a
 replica that stalls with its connection still up, which is the case the offset
-comparison closes. That comparison has not itself been measured on the rig.
+comparison closes.
 
 Measured on the rig with a client writing 200 kilobytes per write: when the roll
 reached the master, its replicas were 47.6 and 32.0 megabytes behind it, a
@@ -180,6 +185,27 @@ and the promotion discarded nothing. The heavy client had one write refused out
 of 97,263, and the client writing every 200 milliseconds had two timeouts across
 one second. Where a gap outlasts that allowance the handover refuses, and the
 roll stops at the master until the next pass.
+
+Measured against redis 8.12, driving the operator's own handover at a master
+with two replicas on loopback. Where both replicas were level, the drain
+returned in 1 millisecond, on its first comparison. Where one was 2.4 megabytes
+behind and released part way through, it returned in 616 milliseconds, once both
+had acknowledged. Where one stayed frozen, reporting
+`state=online,offset=2479044` against a master at 3305365, it refused after
+2.011 seconds and named `127.0.0.1:7001 (826321 bytes behind)`. `WAIT 2 2000`
+against that same pair answered 2, in 12 milliseconds. Where one reported
+`state=wait_bgsave,offset=0` and the other was level, it returned in 1
+millisecond.
+
+**A master reports the offset its replica last acknowledged, not the offset it
+last sent.** A replica sends `REPLCONF ACK` once a second. A replica with a
+healthy link therefore reads behind its master by up to a second of writes. The
+drain then waits for the next acknowledgement, not for replication. Measured on
+the loopback pair: a replica 2.4 megabytes behind came level 616 milliseconds
+after the pause. The data itself crossed loopback in less than that. What the
+drain costs under load is an acknowledgement round. A write load a replica
+cannot acknowledge inside the two second allowance holds the master back
+instead.
 
 **Every attached replica has to acknowledge, not just one.** One acknowledgement
 is enough on Sentinel's own selection rules, since it takes the highest offset
@@ -213,16 +239,25 @@ until the next one. This is CIR-008's direction of failure: a stalled upgrade
 that says so every thirty seconds, rather than a replacement whose cost to a
 client is unknown.
 
-**A Sentinel's reply is what says the failover was not accepted.** Sentinel
-answers `SENTINEL FAILOVER` once it has accepted the failover. A reply refusing
-it leaves nothing in motion. The next Sentinel is still worth asking, because
-the refusal may be one only that Sentinel makes. A request that went
-unanswered says neither thing. A dial that failed, a read that timed out and an
-answer lost on the way back read the same from here. The last of those is a
-promotion already under way. Where no Sentinel accepts and one was never heard
-from, the handover reports a promotion that may be under way. Being wrong about
-that costs one pause window of refused writes, which Redis lifts by itself. The
-other reading costs every write the master answers until the demotion lands.
+**A Sentinel's reply is what says whether the failover was accepted.** Sentinel
+answers `SENTINEL FAILOVER` once it has accepted the failover. Measured against
+redis 8.12: a second request, sent after the first had been answered, was
+refused with `INPROG Failover already in progress`. By the time the reply is on
+the wire, the failover is under way.
+
+A reply refusing the failover therefore leaves nothing in motion. The next
+Sentinel is still worth asking, because the refusal may be one only that
+Sentinel makes. `INPROG` is the refusal that means the opposite. That Sentinel
+is doing what the handover asked for, so the handover reports a promotion under
+way and asks no one else.
+
+A request that went unanswered says neither thing. A dial that failed, a read
+that timed out and an answer lost on the way back read the same from here. The
+last of those is a promotion already under way. Where no Sentinel accepts and
+one was never heard from, the handover reports a promotion that may be under
+way. Being wrong about that costs one pause window of refused writes, which
+Redis lifts by itself. The other reading costs every write the master answers
+until the demotion lands.
 
 **A failure after a Sentinel took the failover leaves the master paused and ends
 the pass.** Resuming writes there hands a client a master that Sentinel is part

@@ -847,6 +847,29 @@ func TestHandOverTheMasterAsksAnotherSentinelAfterNoAnswer(t *testing.T) {
 	mr.AssertExpectations(t)
 }
 
+// A Sentinel part way through a failover of this master is doing what the
+// handover asked for, so its refusal is not a reason to let the master take
+// writes. No other Sentinel is asked, because the promotion is already
+// happening.
+func TestHandOverTheMasterLeavesTheMasterPausedWhenASentinelIsAlreadyPromoting(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetReplicationProgress", "0.0.0.0", "0", "").Return(replicasLevelWith(5054), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", rfservice.DefaultWritePauseWindow).Once().Return(nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(sentinelReply("INPROG Failover already in progress."))
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	err := healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1", "2.2.2.2"}, rf)
+	assert.ErrorIs(err, rfservice.ErrPromotionUnderWay)
+	assert.Contains(err.Error(), "1.1.1.1")
+	mr.AssertNotCalled(t, "StartFailover", "2.2.2.2", "26379")
+	mr.AssertExpectations(t)
+}
+
 func TestHandOverTheMasterRefusesWithNoSentinelRunning(t *testing.T) {
 	assert := assert.New(t)
 	rf := generateRF()
