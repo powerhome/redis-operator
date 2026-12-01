@@ -12,9 +12,10 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 ### Upgrade note
 
 A rolling replacement of the Redis pods keeps the writes the master answered.
-The operator stops the master taking writes, waits for its replicas to hold
-everything it answered, asks a Sentinel to promote one of them, and deletes the
-pod once the old master reports itself a replica.
+The operator stops the master taking writes, waits until its replicas have
+acknowledged everything it answered, asks a Sentinel to promote one of them, and
+deletes the pod once the old master reports itself a replica. A replica that
+stays behind holds the master back rather than losing its writes.
 
 What a client sees while that happens depends on when it writes. A write the
 master answered before the pause stays on the new master. A write sent inside
@@ -31,8 +32,8 @@ replica, is the write loss this release closes.
 
 What no client sees any more is a write answered and then discarded. Measured on
 a `RedisFailover` of three Redis behind HAProxy with a client writing every 200
-milliseconds: the roll answered 997 of 1015 writes, timed out on 10 of them
-across 10 seconds, and discarded none.
+milliseconds: the roll discarded none of the 997 writes it answered. Ten more
+writes timed out, across 10 seconds.
 
 The `rfrm-<name>` master Service still points at the old master until the
 operator relabels the pods on its next reconcile, so a client on that path still

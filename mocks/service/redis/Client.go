@@ -251,6 +251,78 @@ func (_c *Client_GetNumberSentinelsInMemory_Call) RunAndReturn(run func(ip strin
 	return _c
 }
 
+// GetReplicationProgress provides a mock function for the type Client
+func (_mock *Client) GetReplicationProgress(ip string, port string, password string) (redis.ReplicationProgress, error) {
+	ret := _mock.Called(ip, port, password)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetReplicationProgress")
+	}
+
+	var r0 redis.ReplicationProgress
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, string, string) (redis.ReplicationProgress, error)); ok {
+		return returnFunc(ip, port, password)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, string, string) redis.ReplicationProgress); ok {
+		r0 = returnFunc(ip, port, password)
+	} else {
+		r0 = ret.Get(0).(redis.ReplicationProgress)
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, string, string) error); ok {
+		r1 = returnFunc(ip, port, password)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Client_GetReplicationProgress_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetReplicationProgress'
+type Client_GetReplicationProgress_Call struct {
+	*mock.Call
+}
+
+// GetReplicationProgress is a helper method to define mock.On call
+//   - ip string
+//   - port string
+//   - password string
+func (_e *Client_Expecter) GetReplicationProgress(ip any, port any, password any) *Client_GetReplicationProgress_Call {
+	return &Client_GetReplicationProgress_Call{Call: _e.mock.On("GetReplicationProgress", ip, port, password)}
+}
+
+func (_c *Client_GetReplicationProgress_Call) Run(run func(ip string, port string, password string)) *Client_GetReplicationProgress_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_GetReplicationProgress_Call) Return(replicationProgress redis.ReplicationProgress, err error) *Client_GetReplicationProgress_Call {
+	_c.Call.Return(replicationProgress, err)
+	return _c
+}
+
+func (_c *Client_GetReplicationProgress_Call) RunAndReturn(run func(ip string, port string, password string) (redis.ReplicationProgress, error)) *Client_GetReplicationProgress_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetSentinelMonitor provides a mock function for the type Client
 func (_mock *Client) GetSentinelMonitor(ip string, port string) (string, string, error) {
 	ret := _mock.Called(ip, port)
@@ -1462,90 +1534,6 @@ func (_c *Client_StartFailover_Call) Return(err error) *Client_StartFailover_Cal
 }
 
 func (_c *Client_StartFailover_Call) RunAndReturn(run func(ip string, sentinelPort string) error) *Client_StartFailover_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// WaitForReplicas provides a mock function for the type Client
-func (_mock *Client) WaitForReplicas(ip string, port string, password string, replicas int, timeout time.Duration) (int32, error) {
-	ret := _mock.Called(ip, port, password, replicas, timeout)
-
-	if len(ret) == 0 {
-		panic("no return value specified for WaitForReplicas")
-	}
-
-	var r0 int32
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, int, time.Duration) (int32, error)); ok {
-		return returnFunc(ip, port, password, replicas, timeout)
-	}
-	if returnFunc, ok := ret.Get(0).(func(string, string, string, int, time.Duration) int32); ok {
-		r0 = returnFunc(ip, port, password, replicas, timeout)
-	} else {
-		r0 = ret.Get(0).(int32)
-	}
-	if returnFunc, ok := ret.Get(1).(func(string, string, string, int, time.Duration) error); ok {
-		r1 = returnFunc(ip, port, password, replicas, timeout)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// Client_WaitForReplicas_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WaitForReplicas'
-type Client_WaitForReplicas_Call struct {
-	*mock.Call
-}
-
-// WaitForReplicas is a helper method to define mock.On call
-//   - ip string
-//   - port string
-//   - password string
-//   - replicas int
-//   - timeout time.Duration
-func (_e *Client_Expecter) WaitForReplicas(ip any, port any, password any, replicas any, timeout any) *Client_WaitForReplicas_Call {
-	return &Client_WaitForReplicas_Call{Call: _e.mock.On("WaitForReplicas", ip, port, password, replicas, timeout)}
-}
-
-func (_c *Client_WaitForReplicas_Call) Run(run func(ip string, port string, password string, replicas int, timeout time.Duration)) *Client_WaitForReplicas_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 string
-		if args[0] != nil {
-			arg0 = args[0].(string)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		var arg3 int
-		if args[3] != nil {
-			arg3 = args[3].(int)
-		}
-		var arg4 time.Duration
-		if args[4] != nil {
-			arg4 = args[4].(time.Duration)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-			arg4,
-		)
-	})
-	return _c
-}
-
-func (_c *Client_WaitForReplicas_Call) Return(n int32, err error) *Client_WaitForReplicas_Call {
-	_c.Call.Return(n, err)
-	return _c
-}
-
-func (_c *Client_WaitForReplicas_Call) RunAndReturn(run func(ip string, port string, password string, replicas int, timeout time.Duration) (int32, error)) *Client_WaitForReplicas_Call {
 	_c.Call.Return(run)
 	return _c
 }

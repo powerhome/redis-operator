@@ -37,7 +37,7 @@ type Client interface {
 	ReplicasUp(ip string, port string, leaving InstanceAddress) (int32, error)
 	PauseWrites(ip, port, password string, window time.Duration) error
 	ResumeWrites(ip, port, password string) error
-	WaitForReplicas(ip, port, password string, replicas int, timeout time.Duration) (int32, error)
+	GetReplicationProgress(ip, port, password string) (ReplicationProgress, error)
 	StartFailover(ip, sentinelPort string) error
 }
 
@@ -415,9 +415,9 @@ func (c client) ResetReplicaConnections(ip string, port string, password string)
 	return nil
 }
 
-// PauseWrites stops a Redis answering write commands for window, leaving reads,
-// replication and WaitForReplicas working. Redis lifts the pause itself when
-// window expires: https://redis.io/docs/latest/commands/client-pause/
+// PauseWrites stops a Redis answering write commands for window, leaving reads
+// and replication working. Redis lifts the pause itself when window expires:
+// https://redis.io/docs/latest/commands/client-pause/
 func (c *client) PauseWrites(ip, port, password string, window time.Duration) error {
 	options := &rediscli.Options{
 		Addr:     net.JoinHostPort(ip, port),
@@ -454,11 +454,17 @@ func (c *client) ResumeWrites(ip, port, password string) error {
 	return nil
 }
 
-// WaitForReplicas reports how many replicas hold every write this Redis has
-// already answered, waiting up to timeout for the number asked for and
-// answering with however many acknowledged by then:
-// https://redis.io/docs/latest/commands/wait/
-func (c *client) WaitForReplicas(ip, port, password string, replicas int, timeout time.Duration) (int32, error) {
+// GetReplicationProgress reports the point this Redis has reached in its
+// replication stream, with the point each replica attached to it has
+// acknowledged. One `INFO replication` reply carries both, so the two
+// describe the same moment.
+//
+// `WAIT` answers a narrower question than it appears to. It waits for the
+// writes of the connection that calls it, judged by that connection's own
+// write offset, so a connection that has written nothing is answered at once
+// with the number of replicas attached, whatever their offsets. The operator
+// never writes, so it has to compare the offsets itself.
+func (c *client) GetReplicationProgress(ip, port, password string) (ReplicationProgress, error) {
 	options := &rediscli.Options{
 		Addr:     net.JoinHostPort(ip, port),
 		Password: password,
@@ -466,13 +472,19 @@ func (c *client) WaitForReplicas(ip, port, password string, replicas int, timeou
 	}
 	rClient := rediscli.NewClient(options)
 	defer rClient.Close()
-	res := rClient.Wait(context.TODO(), replicas, timeout)
-	if res.Err() != nil {
-		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.WAIT_FOR_REPLICAS, metrics.FAIL, getRedisError(res.Err()))
-		return 0, res.Err()
+	info, err := rClient.Info(context.TODO(), "replication").Result()
+	if err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.GET_REPLICATION_PROGRESS, metrics.FAIL, getRedisError(err))
+		return ReplicationProgress{}, err
 	}
-	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.WAIT_FOR_REPLICAS, metrics.SUCCESS, metrics.NOT_APPLICABLE)
-	return int32(res.Val()), nil
+
+	progress, err := readReplicationProgress(info)
+	if err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.GET_REPLICATION_PROGRESS, metrics.FAIL, metrics.REGEX_NOT_FOUND)
+		return ReplicationProgress{}, err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.GET_REPLICATION_PROGRESS, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return progress, nil
 }
 
 // StartFailover asks a Sentinel to promote one of the master's replicas. The

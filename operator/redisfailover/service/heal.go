@@ -38,6 +38,7 @@ type RedisFailoverHeal interface {
 const (
 	DefaultWritePauseWindow              = 40 * time.Second
 	DefaultReplicaAcknowledgementTimeout = 2 * time.Second
+	DefaultReplicaAcknowledgementPoll    = 50 * time.Millisecond
 	DefaultMasterStepsDownTimeout        = 20 * time.Second
 	DefaultMasterStepsDownPoll           = 200 * time.Millisecond
 )
@@ -52,6 +53,7 @@ var ErrPromotionUnderWay = errors.New("a sentinel is promoting a replica")
 type HandoverTimings struct {
 	WritePauseWindow              time.Duration
 	ReplicaAcknowledgementTimeout time.Duration
+	ReplicaAcknowledgementPoll    time.Duration
 	MasterStepsDownTimeout        time.Duration
 	MasterStepsDownPoll           time.Duration
 }
@@ -62,6 +64,9 @@ func (t HandoverTimings) orDefaults() HandoverTimings {
 	}
 	if t.ReplicaAcknowledgementTimeout <= 0 {
 		t.ReplicaAcknowledgementTimeout = DefaultReplicaAcknowledgementTimeout
+	}
+	if t.ReplicaAcknowledgementPoll <= 0 {
+		t.ReplicaAcknowledgementPoll = DefaultReplicaAcknowledgementPoll
 	}
 	if t.MasterStepsDownTimeout <= 0 {
 		t.MasterStepsDownTimeout = DefaultMasterStepsDownTimeout
@@ -429,12 +434,15 @@ func (r *RedisFailoverHealer) recordAPromotionTheMasterIgnored(ip, port, passwor
 // hold every write it answered, with the moment Redis lifts the pause by
 // itself.
 func (r *RedisFailoverHealer) drainTheMaster(ip, port, password string, logger log.Logger) (time.Time, error) {
-	replicas, err := r.redisClient.GetNumberRedisConnectedSlaves(ip, port, password)
+	attached, err := r.redisClient.GetReplicationProgress(ip, port, password)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if replicas == 0 {
+	if len(attached.Replicas) == 0 {
 		return time.Time{}, errors.New("no replica is attached to the master, so no replica can hold its writes")
+	}
+	if _, promotable := replicasBehind(attached); promotable == 0 {
+		return time.Time{}, fmt.Errorf("every replica of %s is taking its first copy of the dataset, so sentinel can promote none of them", ip)
 	}
 
 	if err := r.redisClient.PauseWrites(ip, port, password, r.handover.WritePauseWindow); err != nil {
@@ -442,16 +450,59 @@ func (r *RedisFailoverHealer) drainTheMaster(ip, port, password string, logger l
 	}
 	pauseEnds := time.Now().Add(r.handover.WritePauseWindow)
 
-	acknowledged, err := r.redisClient.WaitForReplicas(ip, port, password, int(replicas), r.handover.ReplicaAcknowledgementTimeout)
-	if err != nil {
+	if err := r.waitForTheReplicasToCatchUp(ip, port, password, pauseEnds, logger); err != nil {
 		return pauseEnds, err
 	}
-	if acknowledged < replicas {
-		return pauseEnds, fmt.Errorf("%d of %d replicas hold every write the master took", acknowledged, replicas)
+	return pauseEnds, nil
+}
+
+// waitForTheReplicasToCatchUp returns once every replica Sentinel could
+// promote has acknowledged everything the master holds. The master is paused,
+// so its offset moves only by the keepalives it sends its replicas, and a
+// replica that reaches it stays level.
+func (r *RedisFailoverHealer) waitForTheReplicasToCatchUp(ip, port, password string, pauseEnds time.Time, logger log.Logger) error {
+	start := time.Now()
+	deadline := start.Add(r.handover.ReplicaAcknowledgementTimeout)
+	if deadline.After(pauseEnds) {
+		deadline = pauseEnds
 	}
 
-	logger.Infof("Master %s is not taking writes, and its replicas hold every write it took", ip)
-	return pauseEnds, nil
+	for {
+		progress, err := r.redisClient.GetReplicationProgress(ip, port, password)
+		if err != nil {
+			return err
+		}
+		behind, promotable := replicasBehind(progress)
+		if promotable == 0 {
+			return fmt.Errorf("every replica of %s is taking its first copy of the dataset, so sentinel can promote none of them", ip)
+		}
+		if len(behind) == 0 {
+			logger.Infof("Master %s is not taking writes, and its %d replicas hold every write it answered", ip, promotable)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			waited := time.Since(start).Round(time.Millisecond)
+			return fmt.Errorf("%s answered writes that %s has not acknowledged, across %s", ip, strings.Join(behind, " and "), waited)
+		}
+		time.Sleep(r.handover.ReplicaAcknowledgementPoll)
+	}
+}
+
+// replicasBehind names the replicas that have not acknowledged everything the
+// master holds, and counts the replicas Sentinel could promote at all. A
+// replica taking its first copy of the dataset is neither: Sentinel does not
+// promote one, so the master's writes do not have to reach it.
+func replicasBehind(progress redis.ReplicationProgress) (behind []string, promotable int) {
+	for _, replica := range progress.Replicas {
+		if replica.Syncing {
+			continue
+		}
+		promotable++
+		if replica.Offset < progress.Offset {
+			behind = append(behind, fmt.Sprintf("%s (%d bytes behind)", replica.Address, progress.Offset-replica.Offset))
+		}
+	}
+	return behind, promotable
 }
 
 func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
