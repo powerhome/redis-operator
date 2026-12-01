@@ -757,6 +757,15 @@ func TestHandOverTheMasterRefusesWithNothingAttached(t *testing.T) {
 	mr.AssertNotCalled(t, "PauseWrites", "0.0.0.0", "0", "", rfservice.DefaultWritePauseWindow)
 }
 
+// sentinelReply is what go-redis hands back when a Sentinel answers with an
+// error. Its own type for these is internal to that module, and the interface
+// is the whole of what distinguishes a reply from a failure to get one.
+type sentinelReply string
+
+func (e sentinelReply) Error() string { return string(e) }
+
+func (sentinelReply) RedisError() {}
+
 func TestHandOverTheMasterAsksAnotherSentinelAfterARefusal(t *testing.T) {
 	assert := assert.New(t)
 	rf := generateRF()
@@ -765,7 +774,7 @@ func TestHandOverTheMasterAsksAnotherSentinelAfterARefusal(t *testing.T) {
 	mr := &mRedisService.Client{}
 	mr.On("GetReplicationProgress", "0.0.0.0", "0", "").Return(replicasLevelWith(5054), nil)
 	mr.On("PauseWrites", "0.0.0.0", "0", "", rfservice.DefaultWritePauseWindow).Once().Return(nil)
-	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(errors.New("ERR No such master with that name"))
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(sentinelReply("ERR No such master with that name"))
 	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(nil)
 	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Return(false, nil)
 
@@ -783,8 +792,8 @@ func TestHandOverTheMasterRefusesWhenEverySentinelRefuses(t *testing.T) {
 	mr := &mRedisService.Client{}
 	mr.On("GetReplicationProgress", "0.0.0.0", "0", "").Return(replicasLevelWith(5054), nil)
 	mr.On("PauseWrites", "0.0.0.0", "0", "", rfservice.DefaultWritePauseWindow).Once().Return(nil)
-	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(errors.New("NOGOODSLAVE No suitable replica to promote"))
-	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(errors.New("NOGOODSLAVE No suitable replica to promote"))
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(sentinelReply("NOGOODSLAVE No suitable replica to promote"))
+	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(sentinelReply("NOGOODSLAVE No suitable replica to promote"))
 
 	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
 
@@ -793,6 +802,49 @@ func TestHandOverTheMasterRefusesWhenEverySentinelRefuses(t *testing.T) {
 	assert.Contains(err.Error(), "every sentinel refused")
 	assert.NotErrorIs(err, rfservice.ErrPromotionUnderWay)
 	mr.AssertNotCalled(t, "IsMaster", "0.0.0.0", "0", "")
+}
+
+// Sentinel answers SENTINEL FAILOVER once it has accepted the failover, so an
+// answer that never came back leaves the operator unable to say whether a
+// replica is being promoted. Letting the master take writes again would
+// discard every write it answers until the demotion lands.
+func TestHandOverTheMasterKeepsTheMasterPausedWhenNoSentinelAnswers(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetReplicationProgress", "0.0.0.0", "0", "").Return(replicasLevelWith(5054), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", rfservice.DefaultWritePauseWindow).Once().Return(nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(errors.New("dial tcp 1.1.1.1:26379: i/o timeout"))
+	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(sentinelReply("NOGOODSLAVE No suitable replica to promote"))
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	err := healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1", "2.2.2.2"}, rf)
+	assert.ErrorIs(err, rfservice.ErrPromotionUnderWay)
+	assert.Contains(err.Error(), "1.1.1.1")
+	mr.AssertExpectations(t)
+}
+
+// A Sentinel that did not answer says nothing about the next one, which may
+// well accept the failover. The handover then goes on as any other does.
+func TestHandOverTheMasterAsksAnotherSentinelAfterNoAnswer(t *testing.T) {
+	assert := assert.New(t)
+	rf := generateRF()
+
+	ms := &mK8SService.Services{}
+	mr := &mRedisService.Client{}
+	mr.On("GetReplicationProgress", "0.0.0.0", "0", "").Return(replicasLevelWith(5054), nil)
+	mr.On("PauseWrites", "0.0.0.0", "0", "", rfservice.DefaultWritePauseWindow).Once().Return(nil)
+	mr.On("StartFailover", "1.1.1.1", "26379").Once().Return(errors.New("dial tcp 1.1.1.1:26379: i/o timeout"))
+	mr.On("StartFailover", "2.2.2.2", "26379").Once().Return(nil)
+	mr.On("IsMaster", "0.0.0.0", "0", "").Once().Return(false, nil)
+
+	healer := rfservice.NewRedisFailoverHealer(ms, mr, log.DummyLogger{})
+
+	assert.NoError(healer.HandOverTheMaster("0.0.0.0", []string{"1.1.1.1", "2.2.2.2"}, rf))
+	mr.AssertExpectations(t)
 }
 
 func TestHandOverTheMasterRefusesWithNoSentinelRunning(t *testing.T) {

@@ -25,7 +25,8 @@ closes behind it. A write sent after the promotion reaches the new master, or
 the old one refuses it with `-READONLY` until the client reconnects.
 
 Where the handover fails after a Sentinel took the failover on, the operator
-leaves writes paused and ends the pass. Redis lifts the pause when its window
+leaves writes paused and ends the pass. It does the same where no Sentinel said
+whether it accepted the failover. Redis lifts the pause when its window
 expires, 40 seconds by default, and the master answers reads throughout. The
 alternative, letting the master take writes again while Sentinel promotes a
 replica, is the write loss this release closes.

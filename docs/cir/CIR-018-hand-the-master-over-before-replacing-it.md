@@ -35,6 +35,11 @@ Stop a rolling replacement discarding writes the master already answered.
 - THEN the master takes writes again and keeps serving, and the operator says
   what each Sentinel answered
 
+- GIVEN a Sentinel that never answers the request to promote a replica
+- WHEN no other Sentinel accepts that request either
+- THEN the pod is not deleted and writes stay paused until the window expires,
+  because a Sentinel that did not answer may have accepted it
+
 - GIVEN a master that keeps the master role after a Sentinel took the failover
 - WHEN the Sentinels monitor another instance that holds the master role
 - THEN the operator makes the paused master a replica of it, and the roll carries
@@ -207,6 +212,17 @@ on answering clients, and the pass that would have replaced it has given up
 until the next one. This is CIR-008's direction of failure: a stalled upgrade
 that says so every thirty seconds, rather than a replacement whose cost to a
 client is unknown.
+
+**A Sentinel's reply is what says the failover was not accepted.** Sentinel
+answers `SENTINEL FAILOVER` once it has accepted the failover. A reply refusing
+it leaves nothing in motion. The next Sentinel is still worth asking, because
+the refusal may be one only that Sentinel makes. A request that went
+unanswered says neither thing. A dial that failed, a read that timed out and an
+answer lost on the way back read the same from here. The last of those is a
+promotion already under way. Where no Sentinel accepts and one was never heard
+from, the handover reports a promotion that may be under way. Being wrong about
+that costs one pause window of refused writes, which Redis lifts by itself. The
+other reading costs every write the master answers until the demotion lands.
 
 **A failure after a Sentinel took the failover leaves the master paused and ends
 the pass.** Resuming writes there hands a client a master that Sentinel is part

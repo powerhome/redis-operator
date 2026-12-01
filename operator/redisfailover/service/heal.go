@@ -43,10 +43,10 @@ const (
 	DefaultMasterStepsDownPoll           = 200 * time.Millisecond
 )
 
-// ErrPromotionUnderWay marks a handover a Sentinel has already taken on. A
-// write the master answers while Sentinel promotes a replica is discarded when
-// Sentinel demotes it, so the master stays paused, and Redis lifts the pause
-// when the window expires.
+// ErrPromotionUnderWay marks a handover a Sentinel may be part way through,
+// whether it accepted the failover or never said. A write the master answers
+// while Sentinel promotes a replica is discarded when Sentinel demotes it, so
+// the master stays paused, and Redis lifts the pause when the window expires.
 var ErrPromotionUnderWay = errors.New("a sentinel is promoting a replica")
 
 // HandoverTimings bounds each step of handing the master over to a replica.
@@ -371,7 +371,8 @@ func (r *RedisFailoverHealer) DeletePod(podName string, rFailover *redisfailover
 // it returns, and ResumeMasterWrites lifts the pause. It refuses where a replica
 // does not acknowledge in time, where every Sentinel refuses the failover, and
 // where the master keeps the role. An error wrapping ErrPromotionUnderWay says
-// a Sentinel took the failover on, and the caller leaves writes paused. See
+// a Sentinel may be promoting a replica, and the caller leaves writes paused.
+// See
 // docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md.
 func (r *RedisFailoverHealer) HandOverTheMaster(ip string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
 	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
@@ -505,18 +506,37 @@ func replicasBehind(progress redis.ReplicationProgress) (behind []string, promot
 	return behind, promotable
 }
 
+// askForAFailover returns once a Sentinel has accepted the promotion of one of
+// the master's replicas. An error wrapping ErrPromotionUnderWay says a Sentinel
+// may be promoting one without having told the operator so, and the caller
+// leaves writes paused on it.
 func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
 	if len(sentinelIPs) == 0 {
 		return errors.New("no sentinel is running to promote a replica")
 	}
 	port := rf.Spec.Sentinel.Port.ToString()
-	var refusals []string
+	var refusals, unanswered []string
 	for _, sentinelIP := range sentinelIPs {
-		if err := r.redisClient.StartFailover(sentinelIP, port); err != nil {
+		err := r.redisClient.StartFailover(sentinelIP, port)
+		if err == nil {
+			return nil
+		}
+		// A reply refuses the failover and leaves nothing in motion, so the next
+		// Sentinel is still worth asking and this one has promoted nothing.
+		// Anything else leaves the request unaccounted for: Sentinel answers
+		// SENTINEL FAILOVER once it has accepted the failover, so a request that
+		// never arrived and an answer that never came back read the same here.
+		if redis.IsServerRejection(err) {
 			refusals = append(refusals, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
 			continue
 		}
-		return nil
+		unanswered = append(unanswered, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
+	}
+	// Where no Sentinel accepted and one was never heard from, the master stays
+	// paused. A write it answers while a Sentinel demotes it is discarded, and
+	// the pause costs reads nothing and expires by itself.
+	if len(unanswered) > 0 {
+		return fmt.Errorf("%w: %s did not say whether it accepted the failover", ErrPromotionUnderWay, strings.Join(unanswered, "; "))
 	}
 	return fmt.Errorf("every sentinel refused to promote a replica (%s)", strings.Join(refusals, "; "))
 }
