@@ -49,6 +49,10 @@ recorded for mockery, reaching a second generator.
 - THEN it rewrites the CRD, which differs from the committed copy by about
   1,200 lines
 
+- GIVEN a generator that finds no input and writes nothing
+- WHEN `make generate-client` runs
+- THEN the target fails, and so does `Generated code drift`
+
 ## Constraints
 
 - **The Makefile holds one pin per tool.** golangci-lint, helm, kind and
@@ -71,6 +75,11 @@ recorded for mockery, reaching a second generator.
   committed copies of the CRD to each other, not to a regeneration. A CRD stale
   against the Go types therefore passed every check. That is how the drift below
   reached 155 properties without anyone noticing.
+- **The generator script fails open.** `kube_codegen.sh` finds its input
+  packages with `grep -l --null`, and ends each search with `|| true`. On
+  Alpine, `grep` is BusyBox, which rejects `--null`. The script then finds no
+  package, generates nothing, and exits 0. With the outputs left in place, the
+  committed files pass for a regeneration.
 
 ## Decisions
 
@@ -118,7 +127,18 @@ recorded for mockery, reaching a second generator.
   together. Measured at under two minutes, of which 43 seconds builds the
   development image from cold. That image is what nothing in CI built before,
   which is the objection this answers.
+- **The development image installs GNU `grep`.** The image unpacks the
+  script from the pinned upstream release. A patch to it would need a new copy
+  on every bump. One package keeps the release unchanged.
+- **`make generate-client` checks that the run wrote the deepcopy file.** It
+  deletes the file first, so a stale copy cannot pass. The target then fails at
+  the cause, locally and in CI. Rejected: deleting every output and leaving the
+  build and the drift job to notice. That fails later, and the delete reads as
+  cleanup, since the script already deletes its own outputs. Rejected: checking
+  the log for "for 0 targets", which ties the check to the wording of one script.
 
 ## Date
 
 2026-11-18
+
+Amended 2026-12-03: the script fails open, and the two decisions that close it.
