@@ -6,9 +6,12 @@ FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb910
 ARG TARGETOS
 ARG TARGETARCH
 
+# GNU grep: the code-generator script calls `grep --null`, which BusyBox
+# rejects, and then generates nothing. See CIR-016.
 RUN apk --no-cache add \
     bash \
     git \
+    grep \
     g++ \
     openssl \
     tar

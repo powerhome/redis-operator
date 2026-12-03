@@ -195,9 +195,14 @@ test-integration: ensure-docker
 test: test-unit test-helm test-integration
 
 # Generate kubernetes client
+#
+# The generator script reads a failed file search as "nothing to generate",
+# writes nothing, and exits 0. This target deletes the deepcopy file first and
+# fails if the run does not write it again. See CIR-016.
 .PHONY: generate-client
 generate-client: image-dev-tools
 	@echo ">> Generating code for Kubernetes CRD types..."
+	rm -f api/redisfailover/v1/zz_generated.deepcopy.go
 	docker run --rm \
 	  -v $(PWD):$(WORKDIR) \
 	  -u $(UID):$(UID) \
@@ -205,6 +210,8 @@ generate-client: image-dev-tools
 	  kube-code-generator \
 	    --apis-in ./api \
 	    --go-gen-out ./client/k8s
+	test -f api/redisfailover/v1/zz_generated.deepcopy.go || \
+	  { echo "generate-client wrote nothing (see CIR-016)"; exit 1; }
 
 # Make every version marker agree with VERSION above, after editing it.
 #
