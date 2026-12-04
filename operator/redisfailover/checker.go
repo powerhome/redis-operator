@@ -7,6 +7,7 @@ import (
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/metrics"
+	rfservice "github.com/spotahome/redis-operator/operator/redisfailover/service"
 	"github.com/spotahome/redis-operator/service/redis"
 )
 
@@ -133,18 +134,68 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 			// A master is not among its own replicas, so it names no pod. See
 			// docs/cir/CIR-008-hold-the-master-until-a-failover-could-succeed.md.
 			if err := failoverPossible(""); err != nil {
+				setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, err)
+				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
+				return false, nil
+			}
+			if err := r.handOverTheMaster(rf, masterIP); err != nil {
+				setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, err)
+				if errors.Is(err, rfservice.ErrPromotionUnderWay) {
+					// The Sentinels are left to finish what one of them started.
+					// Repairing their monitor below would point them back at this
+					// master, and a Sentinel that monitors it never demotes it.
+					return false, err
+				}
+				r.resumeWrites(rf, masterIP)
 				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
 				return false, nil
 			}
 			err = r.rfHealer.DeletePod(master, rf)
 			if err != nil {
+				r.resumeWrites(rf, masterIP)
 				return false, err
 			}
+			setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, nil)
 			return true, nil
 		}
+		// Every refusal above returns, so reaching here is a master that already
+		// runs the pod template the rest of the RedisFailover does. A roll that
+		// stops at the master stops for as long as its reason lasts, and each
+		// refusal says so only in the log.
+		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.MASTER_HELD_BACK, metrics.NOT_APPLICABLE, nil)
 	}
 
 	return false, nil
+}
+
+// See docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md, and ADR-001
+// for why a master the operator cannot name is left where it is.
+func (r *RedisFailoverHandler) handOverTheMaster(rf *redisfailoverv1.RedisFailover, masterIP string) error {
+	if theMasterIsTheOnlyRedis(rf) {
+		return nil
+	}
+	if masterIP == "" {
+		return errors.New("the operator could not establish which Redis holds the master role")
+	}
+	sentinelIPs, err := r.rfChecker.GetSentinelsIPs(rf)
+	if err != nil {
+		return err
+	}
+	return r.rfHealer.HandOverTheMaster(masterIP, sentinelIPs, rf)
+}
+
+// A RedisFailover running one Redis has no replica to hand its writes to.
+func theMasterIsTheOnlyRedis(rf *redisfailoverv1.RedisFailover) bool {
+	return rf.Spec.Redis.Replicas <= 1
+}
+
+func (r *RedisFailoverHandler) resumeWrites(rf *redisfailoverv1.RedisFailover, masterIP string) {
+	if masterIP == "" {
+		return
+	}
+	if err := r.rfHealer.ResumeMasterWrites(masterIP, rf); err != nil {
+		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Could not let the master %s take writes again: %s", masterIP, err.Error())
+	}
 }
 
 // applyCredentialChange restarts the Redis pods that are not yet running the

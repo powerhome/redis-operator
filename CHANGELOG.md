@@ -9,6 +9,63 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 
 ## Unreleased
 
+### Upgrade note
+
+A rolling replacement of the Redis pods keeps the writes the master answered.
+The operator stops the master taking writes, waits until its replicas have
+acknowledged everything it answered, and asks a Sentinel to promote one of them.
+It then reads from the Sentinels which instance they monitor in the master's
+place, makes the paused master a replica of it, and deletes the pod. A replica
+that stays behind holds the master back rather than losing its writes.
+
+What a client sees while that happens depends on when it writes. A write the
+master answered before the pause stays on the new master. A write sent inside
+the pause fails with the client's own read timeout, one second by default for a
+Rails application on `redis-client`, or with the connection the departing pod
+closes behind it. A write sent after the promotion reaches the new master, or
+the old one refuses it with `-READONLY` until the client reconnects.
+
+Where the handover fails after a Sentinel took the failover on, the operator
+leaves writes paused and ends the pass. It does the same where no Sentinel said
+whether it accepted the failover. Redis lifts the pause when its window
+expires, 40 seconds by default, and the master answers reads throughout. The
+alternative, letting the master take writes again while Sentinel promotes a
+replica, is the write loss this release closes.
+
+What no client sees any more is a write answered and then discarded. The
+integration suite rolls a `RedisFailover` of three Redis behind HAProxy while a
+client increments a counter every 100 milliseconds. It fails on any answer that
+is not higher than the answer before it. Across that roll the client was
+answered 1041 times and refused 5 times, and lost nothing.
+
+The `rfrm-<name>` master Service still points at the old master until the
+operator relabels the pods on its next reconcile, so a client on that path still
+sees refusals and a gap with no endpoint. What it no longer sees is a write that
+path accepted and lost.
+
+A `RedisFailover` with `spec.redis.replicas: 1` has no replica to hand its
+writes to, so its only Redis still restarts in place and still loses whatever
+the restart loses.
+
+### Added
+
+- A `MASTER_HELD_BACK_FROM_REPLACEMENT` indicator on
+  `redis_operator_controller_redis_checks_total`. Each pass counts the master as
+  held back or not, so a roll that stops at the master shows as a rising
+  unhealthy count. Both reasons count: a failover that could not promote a
+  replica, and a handover the master or its Sentinels refused. Until now a
+  held-back roll showed only in the operator's log.
+
+### Fixed
+
+- [Hand the master over before replacing it](https://github.com/powerhome/redis-operator/pull/195).
+  A rolling replacement promoted a replica by deleting the master and letting
+  the pod's own shutdown hook ask Sentinel for a failover. Replication is
+  asynchronous, so the promotion discarded every write the master had answered
+  and not yet replicated. The client holding the answer had been told that write
+  was durable. The operator now hands the master over before it deletes the pod. See
+  [CIR-018](docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md).
+
 ## [v5.3.0] - 2026-11-19
 
 ### Upgrade note

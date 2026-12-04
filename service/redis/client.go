@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	rediscli "github.com/go-redis/redis/v8"
 	"github.com/spotahome/redis-operator/log"
@@ -34,6 +35,10 @@ type Client interface {
 	SlaveIsReady(ip, port, password string) (bool, error)
 	SentinelCheckQuorum(ip string, port string) error
 	ReplicasUp(ip string, port string, leaving InstanceAddress) (int32, error)
+	PauseWrites(ip, port, password string, window time.Duration) error
+	ResumeWrites(ip, port, password string) error
+	GetReplicationProgress(ip, port, password string) (ReplicationProgress, error)
+	StartFailover(ip, sentinelPort string) error
 }
 
 type client struct {
@@ -410,6 +415,99 @@ func (c client) ResetReplicaConnections(ip string, port string, password string)
 	return nil
 }
 
+// PauseWrites stops a Redis answering write commands for window, leaving reads
+// and replication working. Redis lifts the pause itself when window expires:
+// https://redis.io/docs/latest/commands/client-pause/
+func (c *client) PauseWrites(ip, port, password string, window time.Duration) error {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, port),
+		Password: password,
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	cmd := rediscli.NewStatusCmd(context.TODO(), "CLIENT", "PAUSE", window.Milliseconds(), "WRITE")
+	if err := rClient.Process(context.TODO(), cmd); err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.PAUSE_WRITES, metrics.FAIL, getRedisError(err))
+		return err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.PAUSE_WRITES, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return nil
+}
+
+// ResumeWrites lets a Redis answer write commands again before the window
+// PauseWrites set has expired.
+func (c *client) ResumeWrites(ip, port, password string) error {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, port),
+		Password: password,
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	cmd := rediscli.NewStatusCmd(context.TODO(), "CLIENT", "UNPAUSE")
+	if err := rClient.Process(context.TODO(), cmd); err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.RESUME_WRITES, metrics.FAIL, getRedisError(err))
+		return err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.RESUME_WRITES, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return nil
+}
+
+// GetReplicationProgress reports the point this Redis has reached in its
+// replication stream, with the point each replica attached to it has
+// acknowledged. One `INFO replication` reply carries both, so the two
+// describe the same moment.
+//
+// `WAIT` answers a narrower question than it appears to. It waits for the
+// writes of the connection that calls it, judged by that connection's own
+// write offset, so a connection that has written nothing is answered at once
+// with the number of replicas attached, whatever their offsets. The operator
+// never writes, so it has to compare the offsets itself.
+func (c *client) GetReplicationProgress(ip, port, password string) (ReplicationProgress, error) {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, port),
+		Password: password,
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	info, err := rClient.Info(context.TODO(), "replication").Result()
+	if err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.GET_REPLICATION_PROGRESS, metrics.FAIL, getRedisError(err))
+		return ReplicationProgress{}, err
+	}
+
+	progress, err := readReplicationProgress(info)
+	if err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.GET_REPLICATION_PROGRESS, metrics.FAIL, metrics.REGEX_NOT_FOUND)
+		return ReplicationProgress{}, err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.GET_REPLICATION_PROGRESS, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return progress, nil
+}
+
+// StartFailover asks a Sentinel to promote one of the master's replicas. The
+// Sentinel asked carries the failover out on its own, without the agreement of
+// the others, and it chooses which replica:
+// https://redis.io/docs/latest/commands/sentinel-failover/
+func (c *client) StartFailover(ip, sentinelPort string) error {
+	options := &rediscli.Options{
+		Addr:     net.JoinHostPort(ip, sentinelPort),
+		Password: "",
+		DB:       0,
+	}
+	rClient := rediscli.NewClient(options)
+	defer rClient.Close()
+	cmd := rediscli.NewStatusCmd(context.TODO(), "SENTINEL", "failover", masterName)
+	if err := rClient.Process(context.TODO(), cmd); err != nil {
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_SENTINEL, ip, metrics.START_FAILOVER, metrics.FAIL, getRedisError(err))
+		return err
+	}
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_SENTINEL, ip, metrics.START_FAILOVER, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return nil
+}
+
 func (c *client) MakeSlaveOf(ip, masterIP, password string) error {
 	return c.MakeSlaveOfWithPort(ip, redisPort, masterIP, redisPort, password)
 }
@@ -641,6 +739,18 @@ func IsAuthError(err error) bool {
 func IsServerRejection(err error) bool {
 	var reply rediscli.Error
 	return errors.As(err, &reply)
+}
+
+// The reply a Sentinel gives to a failover it will not start because it is
+// already running one for that master.
+const failoverInProgressReply = "INPROG"
+
+// IsFailoverUnderWay reports whether a Sentinel replied that it is already
+// promoting a replica of the master it was asked about. The reply refuses the
+// command, and it says the promotion the command asked for is happening, so a
+// caller reading every refusal as nothing in motion has this one backwards.
+func IsFailoverUnderWay(err error) bool {
+	return err != nil && strings.Contains(err.Error(), failoverInProgressReply)
 }
 
 func getRedisError(err error) string {

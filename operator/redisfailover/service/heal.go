@@ -2,8 +2,11 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
+	"strings"
+	"time"
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/log"
@@ -25,6 +28,64 @@ type RedisFailoverHeal interface {
 	SetSentinelCustomConfig(ip string, rFailover *redisfailoverv1.RedisFailover) error
 	SetRedisCustomConfig(ip string, rFailover *redisfailoverv1.RedisFailover) error
 	DeletePod(podName string, rFailover *redisfailoverv1.RedisFailover) error
+	HandOverTheMaster(ip string, sentinelIPs []string, rFailover *redisfailoverv1.RedisFailover) error
+	ResumeMasterWrites(ip string, rFailover *redisfailoverv1.RedisFailover) error
+}
+
+// Default timings for handing the master over, used when the corresponding
+// HandoverTimings value is unset. Settled in
+// docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md.
+const (
+	DefaultWritePauseWindow              = 40 * time.Second
+	DefaultReplicaAcknowledgementTimeout = 2 * time.Second
+	DefaultReplicaAcknowledgementPoll    = 50 * time.Millisecond
+	DefaultMasterStepsDownTimeout        = 20 * time.Second
+	DefaultMasterStepsDownPoll           = 200 * time.Millisecond
+)
+
+// ErrPromotionUnderWay marks a handover a Sentinel may be part way through,
+// whether it accepted the failover or never said. A write the master answers
+// while Sentinel promotes a replica is discarded when Sentinel demotes it, so
+// the master stays paused, and Redis lifts the pause when the window expires.
+var ErrPromotionUnderWay = errors.New("a sentinel is promoting a replica")
+
+// HandoverTimings bounds each step of handing the master over to a replica.
+type HandoverTimings struct {
+	WritePauseWindow              time.Duration
+	ReplicaAcknowledgementTimeout time.Duration
+	ReplicaAcknowledgementPoll    time.Duration
+	MasterStepsDownTimeout        time.Duration
+	MasterStepsDownPoll           time.Duration
+}
+
+func (t HandoverTimings) orDefaults() HandoverTimings {
+	if t.WritePauseWindow <= 0 {
+		t.WritePauseWindow = DefaultWritePauseWindow
+	}
+	if t.ReplicaAcknowledgementTimeout <= 0 {
+		t.ReplicaAcknowledgementTimeout = DefaultReplicaAcknowledgementTimeout
+	}
+	if t.ReplicaAcknowledgementPoll <= 0 {
+		t.ReplicaAcknowledgementPoll = DefaultReplicaAcknowledgementPoll
+	}
+	if t.MasterStepsDownTimeout <= 0 {
+		t.MasterStepsDownTimeout = DefaultMasterStepsDownTimeout
+	}
+	if t.MasterStepsDownPoll <= 0 {
+		t.MasterStepsDownPoll = DefaultMasterStepsDownPoll
+	}
+	return t
+}
+
+// HealerOption configures a RedisFailoverHealer.
+type HealerOption func(*RedisFailoverHealer)
+
+// WithHandoverTimings bounds each step of handing the master over. Every unset
+// field takes the Default beside it.
+func WithHandoverTimings(timings HandoverTimings) HealerOption {
+	return func(r *RedisFailoverHealer) {
+		r.handover = timings.orDefaults()
+	}
 }
 
 // RedisFailoverHealer is our implementation of RedisFailoverCheck interface
@@ -32,16 +93,22 @@ type RedisFailoverHealer struct {
 	k8sService  k8s.Services
 	redisClient redis.Client
 	logger      log.Logger
+	handover    HandoverTimings
 }
 
 // NewRedisFailoverHealer creates an object of the RedisFailoverChecker struct
-func NewRedisFailoverHealer(k8sService k8s.Services, redisClient redis.Client, logger log.Logger) *RedisFailoverHealer {
+func NewRedisFailoverHealer(k8sService k8s.Services, redisClient redis.Client, logger log.Logger, opts ...HealerOption) *RedisFailoverHealer {
 	logger = logger.With("service", "redis.healer")
-	return &RedisFailoverHealer{
+	healer := &RedisFailoverHealer{
 		k8sService:  k8sService,
 		redisClient: redisClient,
 		logger:      logger,
+		handover:    HandoverTimings{}.orDefaults(),
 	}
+	for _, opt := range opts {
+		opt(healer)
+	}
+	return healer
 }
 
 func (r *RedisFailoverHealer) setMasterLabelIfNecessary(namespace string, pod v1.Pod) error {
@@ -297,4 +364,215 @@ func (r *RedisFailoverHealer) SetRedisCustomConfig(ip string, rf *redisfailoverv
 func (r *RedisFailoverHealer) DeletePod(podName string, rFailover *redisfailoverv1.RedisFailover) error {
 	r.logger.WithField("redisfailover", rFailover.ObjectMeta.Name).WithField("namespace", rFailover.ObjectMeta.Namespace).Infof("Deleting pods %s...", podName)
 	return r.k8sService.DeletePod(rFailover.Namespace, podName)
+}
+
+// HandOverTheMaster returns once a replica holds the master role and the master
+// does not. Writes are still paused when it returns, and ResumeMasterWrites
+// lifts the pause. It refuses where a replica does not acknowledge in time,
+// where every Sentinel refuses the failover, and where no replica takes the
+// role. An error wrapping ErrPromotionUnderWay says a Sentinel may be promoting
+// a replica, and the caller leaves writes paused. See
+// docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md.
+func (r *RedisFailoverHealer) HandOverTheMaster(ip string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
+	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
+	password, err := k8s.GetRedisPassword(r.k8sService, rf)
+	if err != nil {
+		return err
+	}
+	port := rf.Spec.Redis.Port.ToString()
+
+	pauseEnds, err := r.drainTheMaster(ip, port, password, logger)
+	if err != nil {
+		return err
+	}
+	if err := r.askForAFailover(sentinelIPs, rf); err != nil {
+		return err
+	}
+	if err := r.waitForAReplicaToHoldTheRole(ip, port, password, sentinelIPs, rf, pauseEnds, logger); err != nil {
+		return fmt.Errorf("%w: %w", ErrPromotionUnderWay, err)
+	}
+	return nil
+}
+
+func (r *RedisFailoverHealer) waitForAReplicaToHoldTheRole(ip, port, password string, sentinelIPs []string, rf *redisfailoverv1.RedisFailover, pauseEnds time.Time, logger log.Logger) error {
+	sentinelPort := rf.Spec.Sentinel.Port.ToString()
+	start := time.Now()
+	deadline := start.Add(r.handover.MasterStepsDownTimeout)
+	if deadline.After(pauseEnds) {
+		deadline = pauseEnds
+	}
+
+	var unanswered error
+	for {
+		isMaster, err := r.redisClient.IsMaster(ip, port, password)
+		if err == nil && !isMaster {
+			logger.Infof("Master %s has stepped down and a replica holds its writes", ip)
+			return nil
+		}
+		unanswered = err
+
+		if promotedIP, promotedPort, promoted := r.promotedInsteadOf(ip, sentinelIPs, sentinelPort, password); promoted {
+			if theMasterIsTakingWritesAgain(pauseEnds) {
+				return fmt.Errorf("%s holds the master role, and %s took writes again before the operator could make it a replica", promotedIP, ip)
+			}
+			if err := r.redisClient.MakeSlaveOfWithPort(ip, port, promotedIP, promotedPort, password); err != nil {
+				return fmt.Errorf("%s holds the master role, and %s could not be made its replica: %w", promotedIP, ip, err)
+			}
+			logger.Infof("The sentinels monitor %s, so %s is now its replica", promotedIP, ip)
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			waited := time.Since(start).Round(time.Millisecond)
+			if unanswered != nil {
+				return fmt.Errorf("%s did not say whether it still holds the master role, across %s: %w", ip, waited, unanswered)
+			}
+			return fmt.Errorf("no sentinel monitors a replica of %s that holds the master role, across %s", ip, waited)
+		}
+		time.Sleep(r.handover.MasterStepsDownPoll)
+	}
+}
+
+func theMasterIsTakingWritesAgain(pauseEnds time.Time) bool {
+	return time.Now().After(pauseEnds)
+}
+
+func (r *RedisFailoverHealer) promotedInsteadOf(ip string, sentinelIPs []string, sentinelPort, password string) (string, string, bool) {
+	for _, sentinelIP := range sentinelIPs {
+		promotedIP, promotedPort, err := r.redisClient.GetSentinelMonitor(sentinelIP, sentinelPort)
+		if err != nil || promotedIP == ip {
+			continue
+		}
+		promoted, err := r.redisClient.IsMaster(promotedIP, promotedPort, password)
+		if err != nil || !promoted {
+			continue
+		}
+		return promotedIP, promotedPort, true
+	}
+	return "", "", false
+}
+
+// drainTheMaster stops the master taking writes and returns once its replicas
+// hold every write it answered, with the moment Redis lifts the pause by
+// itself.
+func (r *RedisFailoverHealer) drainTheMaster(ip, port, password string, logger log.Logger) (time.Time, error) {
+	attached, err := r.redisClient.GetReplicationProgress(ip, port, password)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if len(attached.Replicas) == 0 {
+		return time.Time{}, errors.New("no replica is attached to the master, so no replica can hold its writes")
+	}
+	if _, promotable := replicasBehind(attached); promotable == 0 {
+		return time.Time{}, fmt.Errorf("every replica of %s is taking its first copy of the dataset, so sentinel can promote none of them", ip)
+	}
+
+	if err := r.redisClient.PauseWrites(ip, port, password, r.handover.WritePauseWindow); err != nil {
+		return time.Time{}, fmt.Errorf("%s did not pause its writes, which needs redis 6.2 or newer: %w", ip, err)
+	}
+	pauseEnds := time.Now().Add(r.handover.WritePauseWindow)
+
+	if err := r.waitForTheReplicasToCatchUp(ip, port, password, pauseEnds, logger); err != nil {
+		return pauseEnds, err
+	}
+	return pauseEnds, nil
+}
+
+// waitForTheReplicasToCatchUp returns once every replica Sentinel could
+// promote has acknowledged everything the master holds. The master is paused,
+// so its offset moves only by the keepalives it sends its replicas, and a
+// replica that reaches it stays level.
+func (r *RedisFailoverHealer) waitForTheReplicasToCatchUp(ip, port, password string, pauseEnds time.Time, logger log.Logger) error {
+	start := time.Now()
+	deadline := start.Add(r.handover.ReplicaAcknowledgementTimeout)
+	if deadline.After(pauseEnds) {
+		deadline = pauseEnds
+	}
+
+	for {
+		progress, err := r.redisClient.GetReplicationProgress(ip, port, password)
+		if err != nil {
+			return err
+		}
+		behind, promotable := replicasBehind(progress)
+		if promotable == 0 {
+			return fmt.Errorf("every replica of %s is taking its first copy of the dataset, so sentinel can promote none of them", ip)
+		}
+		if len(behind) == 0 {
+			logger.Infof("Master %s is not taking writes, and its %d replicas hold every write it answered", ip, promotable)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			waited := time.Since(start).Round(time.Millisecond)
+			return fmt.Errorf("%s answered writes that %s has not acknowledged, across %s", ip, strings.Join(behind, " and "), waited)
+		}
+		time.Sleep(r.handover.ReplicaAcknowledgementPoll)
+	}
+}
+
+// replicasBehind names the replicas that have not acknowledged everything the
+// master holds, and counts the replicas Sentinel could promote at all. A
+// replica taking its first copy of the dataset is neither: Sentinel does not
+// promote one, so the master's writes do not have to reach it.
+func replicasBehind(progress redis.ReplicationProgress) (behind []string, promotable int) {
+	for _, replica := range progress.Replicas {
+		if replica.Syncing {
+			continue
+		}
+		promotable++
+		if replica.Offset < progress.Offset {
+			behind = append(behind, fmt.Sprintf("%s (%d bytes behind)", replica.Address, progress.Offset-replica.Offset))
+		}
+	}
+	return behind, promotable
+}
+
+// askForAFailover returns once a Sentinel has accepted the promotion of one of
+// the master's replicas. An error wrapping ErrPromotionUnderWay says a Sentinel
+// may be promoting one without having told the operator so, and the caller
+// leaves writes paused on it.
+func (r *RedisFailoverHealer) askForAFailover(sentinelIPs []string, rf *redisfailoverv1.RedisFailover) error {
+	if len(sentinelIPs) == 0 {
+		return errors.New("no sentinel is running to promote a replica")
+	}
+	port := rf.Spec.Sentinel.Port.ToString()
+	var refusals, unanswered []string
+	for _, sentinelIP := range sentinelIPs {
+		err := r.redisClient.StartFailover(sentinelIP, port)
+		if err == nil {
+			return nil
+		}
+		// A Sentinel already promoting a replica refuses the command while doing
+		// what the command asked for, and no other Sentinel has to be asked.
+		if redis.IsFailoverUnderWay(err) {
+			return fmt.Errorf("%w: %s is already promoting one", ErrPromotionUnderWay, sentinelIP)
+		}
+		// Any other reply refuses the failover and leaves nothing in motion, so
+		// this Sentinel promoted nothing and the next is still worth asking.
+		if redis.IsServerRejection(err) {
+			refusals = append(refusals, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
+			continue
+		}
+		// What is left leaves the request unaccounted for. Sentinel answers
+		// SENTINEL FAILOVER once it has accepted the failover, so a request that
+		// never arrived and an answer that never came back read the same here.
+		unanswered = append(unanswered, fmt.Sprintf("%s: %s", sentinelIP, err.Error()))
+	}
+	// Where no Sentinel accepted and one was never heard from, the master stays
+	// paused. A write it answers while a Sentinel demotes it is discarded, and
+	// the pause costs reads nothing and expires by itself.
+	if len(unanswered) > 0 {
+		return fmt.Errorf("%w: %s did not say whether it accepted the failover", ErrPromotionUnderWay, strings.Join(unanswered, "; "))
+	}
+	return fmt.Errorf("every sentinel refused to promote a replica (%s)", strings.Join(refusals, "; "))
+}
+
+// ResumeMasterWrites lets a master take writes again. It is safe to call on a
+// Redis that is not paused.
+func (r *RedisFailoverHealer) ResumeMasterWrites(ip string, rf *redisfailoverv1.RedisFailover) error {
+	password, err := k8s.GetRedisPassword(r.k8sService, rf)
+	if err != nil {
+		return err
+	}
+	return r.redisClient.ResumeWrites(ip, rf.Spec.Redis.Port.ToString(), password)
 }

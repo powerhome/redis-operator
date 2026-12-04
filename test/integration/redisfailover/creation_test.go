@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -288,6 +289,7 @@ func TestRedisFailover(t *testing.T) {
 	// Last, because it changes the Sentinel pod template and then waits for
 	// every Sentinel to be replaced, which disturbs each of them in turn.
 	t.Run("Check A Sentinel Template Change Reaches Every Pod", clients.testSentinelTemplateRollsOut)
+	t.Run("Check A Redis Template Change Reaches Every Pod", clients.testRedisTemplateRollsOut)
 
 	// Last, because it takes the failover below a count it can survive and then
 	// puts it back, which no assertion after it should have to account for.
@@ -295,6 +297,8 @@ func TestRedisFailover(t *testing.T) {
 }
 
 const sentinelPort = 26379
+
+const writesCounter = "integration:writes"
 
 func (c *clients) testCRCreation(t *testing.T) {
 	assert := assert.New(t)
@@ -356,6 +360,13 @@ func (c *clients) testSentinelStatefulSet(t *testing.T) {
 func (c *clients) testRedisMaster(t *testing.T) {
 	assert := assert.New(t)
 
+	masters, err := c.waitForExactlyOneMaster(testPass)
+
+	assert.NoError(err, "the failover should elect exactly one master")
+	assert.Len(masters, 1, "only one master expected")
+}
+
+func (c *clients) waitForExactlyOneMaster(password string) ([]string, error) {
 	var masters []string
 	err := waitFor(readyTimeout, func() (bool, error) {
 		redisSS, err := c.k8sClient.AppsV1().StatefulSets(namespace).Get(context.Background(), fmt.Sprintf("rfr-%s", name), metav1.GetOptions{})
@@ -373,7 +384,7 @@ func (c *clients) testRedisMaster(t *testing.T) {
 		masters = nil
 		for _, pod := range redisPodList.Items {
 			ip := pod.Status.PodIP
-			if ok, _ := c.redisClient.IsMaster(ip, "6379", testPass); ok {
+			if ok, _ := c.redisClient.IsMaster(ip, "6379", password); ok {
 				masters = append(masters, ip)
 			}
 		}
@@ -382,9 +393,7 @@ func (c *clients) testRedisMaster(t *testing.T) {
 		}
 		return true, nil
 	})
-
-	assert.NoError(err, "the failover should elect exactly one master")
-	assert.Len(masters, 1, "only one master expected")
+	return masters, err
 }
 
 // testSentinelMonitoring asks every Sentinel which Redis it is monitoring and
@@ -672,6 +681,18 @@ func (c *clients) waitForFailoverPassword(t *testing.T, password string) {
 	assert.NotEmpty(master, "the failover should have a master again after the change")
 }
 
+func (c *clients) failoverPassword(t *testing.T) string {
+	t.Helper()
+	rf, err := c.rfClient.DatabasesV1().RedisFailovers(namespace).Get(context.Background(), name, metav1.GetOptions{})
+	require.NoError(t, err)
+	if rf.Spec.Auth.SecretPath == "" {
+		return ""
+	}
+	secret, err := c.k8sClient.CoreV1().Secrets(namespace).Get(context.Background(), rf.Spec.Auth.SecretPath, metav1.GetOptions{})
+	require.NoError(t, err)
+	return string(secret.Data["password"])
+}
+
 // setSecretPassword writes a new value into the secret the failover names.
 func (c *clients) setSecretPassword(t *testing.T, password string) bool {
 	t.Helper()
@@ -793,6 +814,212 @@ func (c *clients) testCustomConfig(t *testing.T) {
 
 var aChangeOnlyThePodTemplateCarries = corev1.ResourceList{
 	corev1.ResourceCPU: resource.MustParse("11m"),
+}
+
+type acknowledgedWrites struct {
+	mu        sync.Mutex
+	highest   int64
+	previous  int64
+	answers   int
+	refusals  int
+	discarded []string
+	halt      chan struct{}
+	once      sync.Once
+}
+
+func (a *acknowledgedWrites) stop() {
+	a.once.Do(func() { close(a.halt) })
+}
+
+// answered records what INCR returned. One client increments the counter in
+// step, so every answer is higher than the answer before it. An answer that
+// is not says the counter lost a write it had already answered, which is
+// what a promotion discards and what no roll may do.
+//
+// The end value alone does not show this. A client that goes on incrementing
+// climbs back past where the counter fell from, so by the end of the roll it
+// reads higher than anything answered before the loss.
+func (a *acknowledgedWrites) answered(value int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.answers++
+	if value <= a.previous {
+		a.discarded = append(a.discarded, fmt.Sprintf("%d answered after %d", value, a.previous))
+	}
+	a.previous = value
+	if value > a.highest {
+		a.highest = value
+	}
+}
+
+// The counter the roll watches only shows a discarded write while the loss is
+// still the latest thing that happened to it. This test is what says the
+// watch reports one.
+func TestAWriteDiscardedMidRollIsReported(t *testing.T) {
+	tests := []struct {
+		name      string
+		answers   []int64
+		discarded int
+	}{
+		{name: "a counter that only climbs", answers: []int64{1, 2, 3, 4}, discarded: 0},
+		{name: "a gap where a write timed out but landed", answers: []int64{1, 3, 4}, discarded: 0},
+		{name: "a counter that falls back", answers: []int64{1, 2, 3, 2, 3, 4, 5}, discarded: 1},
+		{name: "a counter that answers the same value twice", answers: []int64{1, 2, 2}, discarded: 1},
+		{name: "a counter that falls back twice", answers: []int64{3, 1, 2, 3, 1}, discarded: 2},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			writes := &acknowledgedWrites{halt: make(chan struct{})}
+			for _, value := range test.answers {
+				writes.answered(value)
+			}
+
+			_, answers, _, discarded := writes.settle()
+
+			assert.Len(t, discarded, test.discarded)
+			assert.Equal(t, len(test.answers), answers)
+		})
+	}
+}
+
+func (a *acknowledgedWrites) refused() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refusals++
+}
+
+func (a *acknowledgedWrites) settle() (highest int64, answers, refusals int, discarded []string) {
+	a.stop()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.highest, a.answers, a.refusals, append([]string(nil), a.discarded...)
+}
+
+func (c *clients) haproxyAddressTheNodeCanReach(t *testing.T) string {
+	service, err := c.k8sClient.CoreV1().Services(namespace).Get(context.Background(), fmt.Sprintf("rfrm-haproxy-%s", name), metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, service.Spec.ClusterIP, "the HAProxy Service should carry a cluster address")
+	return net.JoinHostPort(service.Spec.ClusterIP, "6379")
+}
+
+func (c *clients) clientThroughHaproxy(t *testing.T, password string) *rediscli.Client {
+	return rediscli.NewClient(&rediscli.Options{
+		Addr:         c.haproxyAddressTheNodeCanReach(t),
+		Password:     password,
+		DialTimeout:  time.Second,
+		ReadTimeout:  time.Second,
+		WriteTimeout: time.Second,
+	})
+}
+
+func (c *clients) incrementThroughHaproxy(t *testing.T, password string) *acknowledgedWrites {
+	client := c.clientThroughHaproxy(t, password)
+	writes := &acknowledgedWrites{halt: make(chan struct{})}
+	// Cleanups run in reverse order of registration, so the counter goes only
+	// after the writer has stopped incrementing it.
+	t.Cleanup(func() {
+		deleter := c.clientThroughHaproxy(t, password)
+		defer deleter.Close()
+		deleter.Del(context.Background(), writesCounter)
+	})
+	t.Cleanup(writes.stop)
+	go func() {
+		defer client.Close()
+		for {
+			select {
+			case <-writes.halt:
+				return
+			default:
+			}
+			value, err := client.Incr(context.Background(), writesCounter).Result()
+			if err != nil {
+				writes.refused()
+			} else {
+				writes.answered(value)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	return writes
+}
+
+func (c *clients) counterThroughHaproxy(t *testing.T, password string) int64 {
+	client := c.clientThroughHaproxy(t, password)
+	defer client.Close()
+
+	var value int64
+	err := waitFor(readyTimeout, func() (bool, error) {
+		got, err := client.Get(context.Background(), writesCounter).Int64()
+		if err != nil {
+			return false, err
+		}
+		value = got
+		return true, nil
+	})
+	require.NoError(t, err, "the counter should be readable once the roll is over")
+	return value
+}
+
+// See docs/cir/CIR-018-hand-the-master-over-before-replacing-it.md.
+func (c *clients) testRedisTemplateRollsOut(t *testing.T) {
+	assert := assert.New(t)
+
+	setName := fmt.Sprintf("rfr-%s", name)
+	password := c.failoverPassword(t)
+
+	writes := c.incrementThroughHaproxy(t, password)
+
+	before, err := c.k8sClient.AppsV1().StatefulSets(namespace).Get(context.Background(), setName, metav1.GetOptions{})
+	require.NoError(t, err)
+	revisionBeforeTheChange := before.Status.UpdateRevision
+	require.NotEmpty(t, revisionBeforeTheChange, "the Redis set should report the revision its pods run")
+
+	err = c.updateFailover(func(rf *redisfailoverv1.RedisFailover) {
+		rf.Spec.Redis.Resources.Requests = aChangeOnlyThePodTemplateCarries
+	})
+	require.NoError(t, err)
+
+	err = waitFor(readyTimeout, func() (bool, error) {
+		set, err := c.k8sClient.AppsV1().StatefulSets(namespace).Get(context.Background(), setName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		want := set.Status.UpdateRevision
+		if want == revisionBeforeTheChange {
+			return false, errors.New("the Redis set still reports the revision it ran before the change")
+		}
+
+		pods, err := c.k8sClient.CoreV1().Pods(namespace).List(context.Background(), metav1.ListOptions{
+			LabelSelector: labels.FormatLabels(set.Spec.Selector.MatchLabels),
+		})
+		if err != nil {
+			return false, err
+		}
+		if len(pods.Items) != int(redisSize) {
+			return false, fmt.Errorf("%d of %d Redis pods exist", len(pods.Items), redisSize)
+		}
+
+		for _, pod := range pods.Items {
+			if pod.ObjectMeta.Labels[appsv1.ControllerRevisionHashLabelKey] != want {
+				return false, fmt.Errorf("Redis %s still runs revision %s, not %s", pod.ObjectMeta.Name,
+					pod.ObjectMeta.Labels[appsv1.ControllerRevisionHashLabelKey], want)
+			}
+		}
+		return true, nil
+	})
+	assert.NoError(err, "a change to the Redis pod template should reach every Redis")
+
+	masters, err := c.waitForExactlyOneMaster(password)
+	assert.NoError(err, "the roll should leave exactly one master")
+	assert.Len(masters, 1, "only one master expected after the roll")
+
+	highest, answers, refusals, discarded := writes.settle()
+	t.Logf("the client was answered %d times, refused %d times, and held %d", answers, refusals, highest)
+	require.Positive(t, answers, "the client should have been answered during the roll")
+	assert.Empty(discarded, "the roll discarded writes the master had answered")
+	assert.GreaterOrEqual(c.counterThroughHaproxy(t, password), highest,
+		"the roll left the counter below a value it had answered")
 }
 
 // A Sentinel set is created with OnDelete, so the controller will not replace a
