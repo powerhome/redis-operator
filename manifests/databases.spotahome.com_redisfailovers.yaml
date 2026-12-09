@@ -18,9 +18,6 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .metadata.name
-      name: NAME
-      type: string
     - jsonPath: .spec.redis.replicas
       name: REDIS
       type: integer
@@ -30,8 +27,14 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: AGE
       type: date
-    - jsonPath: .status.conditions[-1:].message
-      name: STATUS
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: READY
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="RedisUpdated")].reason
+      name: REDIS UPDATE
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="SentinelUpdated")].reason
+      name: SENTINEL UPDATE
       type: string
     name: v1
     schema:
@@ -17638,12 +17641,32 @@ spec:
             properties:
               conditions:
                 items:
+                  description: Condition is the current answer to one question about
+                    the RedisFailover.
                   properties:
+                    lastTransitionTime:
+                      description: LastTransitionTime is when the status last changed.
+                      format: date-time
+                      type: string
                     message:
+                      description: Message gives the cause for people.
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        ObservedGeneration is the spec generation the operator read when it
+                        wrote this condition.
+                      format: int64
+                      type: integer
+                    reason:
+                      description: |-
+                        Reason is one CamelCase word that gives the cause, for scripts and
+                        alerts.
                       type: string
                     status:
+                      description: Status is True, False or Unknown. True is healthy.
                       type: string
                     type:
+                      description: Type names the question, for example Ready or MasterKnown.
                       type: string
                   type: object
                 type: array

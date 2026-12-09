@@ -66,39 +66,10 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 		return fmt.Errorf("can't handle the received object: not a redisfailover")
 	}
 
-	// initial condition type is `Pending`
-	if len(rf.Status.Conditions) == 0 {
-		clusterCondition := redisfailoverv1.ClusterCondition{
-			Status:  redisfailoverv1.ConditionTrue,
-			Type:    redisfailoverv1.AppStatePending,
-			Message: "Initializing RedisFailover...",
-		}
-
-		rf.Status.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
-		rf.Status.AddCondition(clusterCondition)
-
-		if err := r.writeStatus(rf); err != nil {
-			r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
-			r.mClient.SetClusterError(rf.Namespace, rf.Name)
-			return err
-		}
-	} else {
-		// If the versions do not match, this signifies that the resource has been updated and therefore, the status also requires updating.
-		if rf.GetObjectMeta().GetGeneration() != rf.Status.ObservedGeneration {
-
-			rf.Status.Conditions = []redisfailoverv1.ClusterCondition{}
-			rf.Status.AddCondition(redisfailoverv1.ClusterCondition{
-				Status:  redisfailoverv1.ConditionTrue,
-				Type:    redisfailoverv1.AppStatePending,
-				Message: "RedisFailover reconciling...",
-			})
-			rf.Status.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
-			if err := r.writeStatus(rf); err != nil {
-				r.mClient.SetClusterError(rf.Namespace, rf.Name)
-				r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
-				return err
-			}
-		}
+	if err := r.reportReconciling(rf); err != nil {
+		r.mClient.SetClusterError(rf.Namespace, rf.Name)
+		r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
+		return err
 	}
 
 	if err := rf.Validate(); err != nil {
@@ -129,31 +100,94 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 		return err
 	}
 
-	// if last condition `Type` is not `Ready`, add it to the list
-	if rf.Status.Conditions[len(rf.Status.Conditions)-1].Type != redisfailoverv1.AppStateReady {
-
-		// make sure that all required resources are running as expected
-		if r.rfChecker.IsClusterRunning(rf) {
-
-			clusterCondition := redisfailoverv1.ClusterCondition{
-				Status:  redisfailoverv1.ConditionTrue,
-				Type:    redisfailoverv1.AppStateReady,
-				Message: "RedisFailover initialized successfully",
-			}
-
-			rf.Status.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
-			rf.Status.AddCondition(clusterCondition)
-
-			if err := r.writeStatus(rf); err != nil {
-				r.mClient.SetClusterError(rf.Namespace, rf.Name)
-				r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
-				return err
-			}
-		}
+	if err := r.reportRunning(rf); err != nil {
+		r.mClient.SetClusterError(rf.Namespace, rf.Name)
+		r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
+		return err
 	}
 
 	r.mClient.SetClusterOK(rf.Namespace, rf.Name)
 	return nil
+}
+
+// reportReconciling marks a RedisFailover not Ready when the operator has not
+// answered for it yet, or when its spec changed since the last answer. It stays
+// so until a pass finds every pod Running. krane reads Ready only for the
+// generation in observedGeneration, so both are written together.
+func (r *RedisFailoverHandler) reportReconciling(rf *redisfailoverv1.RedisFailover) error {
+	generation := rf.GetObjectMeta().GetGeneration()
+	if len(rf.Status.Conditions) > 0 && generation == rf.Status.ObservedGeneration {
+		return nil
+	}
+	rf.Status.ObservedGeneration = generation
+	rf.Status.SetCondition(redisfailoverv1.Condition{
+		Type:               redisfailoverv1.ConditionReady,
+		Status:             redisfailoverv1.ConditionFalse,
+		ObservedGeneration: generation,
+		Reason:             redisfailoverv1.ReasonReconciling,
+		Message:            fmt.Sprintf("Reconciling generation %d", generation),
+	}, metav1.Now())
+	return r.writeStatus(rf)
+}
+
+// reportRunning answers Ready at the end of a pass that finds every pod
+// Running. It also answers that the master is known, because
+// reportMasterUnknown stops a pass before it ends. It writes only when the
+// status does not already say so.
+func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) error {
+	if reportedRunning(rf) || !r.rfChecker.IsClusterRunning(rf) {
+		return nil
+	}
+	now := metav1.Now()
+	generation := rf.GetObjectMeta().GetGeneration()
+	rf.Status.ObservedGeneration = generation
+	rf.Status.SetCondition(redisfailoverv1.Condition{
+		Type:               redisfailoverv1.ConditionReady,
+		Status:             redisfailoverv1.ConditionTrue,
+		ObservedGeneration: generation,
+		Reason:             redisfailoverv1.ReasonRunning,
+		Message:            "All pods are Running",
+	}, now)
+	rf.Status.SetCondition(masterKnown(rf, generation), now)
+	return r.writeStatus(rf)
+}
+
+// reportedRunning tells whether the status already says what a pass that
+// ends with every pod Running would write.
+//
+// It reads only the type and the status of each entry, which a CRD from before
+// ADR-005 also keeps. A check on the reason would see a change on every pass
+// under that CRD, because the API server drops the reason. A list with stale
+// entries is not reported: an older operator appends them after a rollback,
+// and one write removes them.
+func reportedRunning(rf *redisfailoverv1.RedisFailover) bool {
+	if rf.Status.HasStaleConditions() {
+		return false
+	}
+	for _, t := range []redisfailoverv1.ConditionType{redisfailoverv1.ConditionReady, redisfailoverv1.ConditionMasterKnown} {
+		c := rf.Status.Condition(t)
+		if c == nil || c.Status != redisfailoverv1.ConditionTrue {
+			return false
+		}
+	}
+	return true
+}
+
+// masterKnown is the answer once a pass has found the master. In bootstrap
+// mode the master is the bootstrap node, outside this RedisFailover.
+func masterKnown(rf *redisfailoverv1.RedisFailover, generation int64) redisfailoverv1.Condition {
+	c := redisfailoverv1.Condition{
+		Type:               redisfailoverv1.ConditionMasterKnown,
+		Status:             redisfailoverv1.ConditionTrue,
+		ObservedGeneration: generation,
+		Reason:             redisfailoverv1.ReasonFound,
+		Message:            "The operator found the master",
+	}
+	if rf.Bootstrapping() {
+		c.Reason = redisfailoverv1.ReasonExternalMaster
+		c.Message = fmt.Sprintf("Replicating from %s:%s", rf.Spec.BootstrapNode.Host, rf.Spec.BootstrapNode.Port)
+	}
+	return c
 }
 
 // getLabels merges the labels (dynamic and operator static ones).

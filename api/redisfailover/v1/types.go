@@ -12,11 +12,12 @@ import (
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // RedisFailover represents a Redis failover
-// +kubebuilder:printcolumn:name="NAME",type="string",JSONPath=".metadata.name"
 // +kubebuilder:printcolumn:name="REDIS",type="integer",JSONPath=".spec.redis.replicas"
 // +kubebuilder:printcolumn:name="SENTINELS",type="integer",JSONPath=".spec.sentinel.replicas"
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
-// +kubebuilder:printcolumn:name="STATUS",type="string",JSONPath=".status.conditions[-1:].message"
+// +kubebuilder:printcolumn:name="READY",type="string",JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="REDIS UPDATE",type="string",JSONPath=`.status.conditions[?(@.type=="RedisUpdated")].reason`
+// +kubebuilder:printcolumn:name="SENTINEL UPDATE",type="string",JSONPath=`.status.conditions[?(@.type=="SentinelUpdated")].reason`
 // +kubebuilder:resource:singular=redisfailover,path=redisfailovers,shortName=rf,scope=Namespaced
 // +kubebuilder:metadata:annotations=krane.shopify.io/instance-rollout-conditions=true
 // +kubebuilder:subresource:status
@@ -27,34 +28,10 @@ type RedisFailover struct {
 	Status            RedisFailoverStatus `json:"status,omitempty"`
 }
 
-type AppState string
-
-const (
-	AppStatePending AppState = "Pending"
-	AppStateReady   AppState = "Ready"
-	// AppStateMasterUnknown means the operator could not establish which node
-	// is the master and is holding off rather than acting on a guess. It is
-	// reported because that hold has no time limit: a node that never answers
-	// keeps the failover in this state until someone looks at it.
-	AppStateMasterUnknown AppState = "MasterUnknown"
-)
-
-type ConditionStatus string
-
-const (
-	ConditionTrue ConditionStatus = "True"
-)
-
-type ClusterCondition struct {
-	Status  ConditionStatus `json:"status,omitempty"`
-	Type    AppState        `json:"type,omitempty"`
-	Message string          `json:"message,omitempty"`
-}
-
 // RedisFailoverStatus defines the observed state
 type RedisFailoverStatus struct {
-	Conditions         []ClusterCondition `json:"conditions,omitempty"`
-	ObservedGeneration int64              `json:"observedGeneration,omitempty"`
+	Conditions         []Condition `json:"conditions,omitempty"`
+	ObservedGeneration int64       `json:"observedGeneration,omitempty"`
 	// Warnings is what this spec asks for that the operator cannot make safe.
 	// It holds the current answer: an entry leaves when the spec stops
 	// deserving it.
@@ -304,23 +281,6 @@ type RedisFailoverList struct {
 	metav1.ListMeta `json:"metadata"`
 
 	Items []RedisFailover `json:"items"`
-}
-
-const maxStatusesQuantity = 10
-
-func (s *RedisFailoverStatus) AddCondition(c ClusterCondition) {
-	if len(s.Conditions) == 0 {
-		s.Conditions = append(s.Conditions, c)
-		return
-	}
-
-	if s.Conditions[len(s.Conditions)-1].Type != c.Type {
-		s.Conditions = append(s.Conditions, c)
-	}
-
-	if len(s.Conditions) > maxStatusesQuantity {
-		s.Conditions = s.Conditions[len(s.Conditions)-maxStatusesQuantity:]
-	}
 }
 
 func (r *RedisFailover) GenerateName(prefix string) string {

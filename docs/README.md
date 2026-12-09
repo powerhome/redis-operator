@@ -146,6 +146,41 @@ This redis-failover will be managed by the operator, resulting in the following 
 **NOTE**: `NAME` is the named provided when creating the RedisFailover.
 **IMPORTANT**: the name of the redis-failover to be created cannot be longer that 48 characters, due to prepend of redis/sentinel identification and statefulset limitation.
 
+### Reading the status
+
+`status.conditions` holds the current answer to each question the operator
+reports, one condition for each. Each condition is healthy when its `status` is
+`True`, so a `False` condition is worth reading. `reason` is one word for
+scripts and alerts, `message` is the sentence for people, and
+`lastTransitionTime` is when `status` last changed.
+
+| Condition | `True` reasons | `False` reasons |
+|---|---|---|
+| `Ready` | `Running`: a pass found every pod Running after the last spec change | `Reconciling`: the spec changed, and a pass has not yet found every pod Running |
+| `MasterKnown` | `Found`, or `ExternalMaster` in bootstrap mode | `NodeNotInspected`: the operator could not inspect every Redis node, so it does not choose a master. The message gives the error that kept it from inspecting the nodes |
+
+`Ready` does not wait for an update to finish. On a spec change it goes `False`,
+and it goes `True` again when every pod is Running, which can be before the
+operator replaces any pod. After that, `Ready` stays `True` until the next spec
+change, also when a pod stops. `MasterKnown` goes `True` again only at the end
+of a pass that finds every pod Running, so it can stay `False` while a pod is
+not Running. `status.observedGeneration` is the generation that
+`Ready` answers for. krane, through the annotation
+`krane.shopify.io/instance-rollout-conditions: "true"`, ends a deploy when
+`Ready` is `True` for the current generation.
+
+```
+$ kubectl get redisfailover
+NAME    REDIS   SENTINELS   AGE   READY   REDIS UPDATE   SENTINEL UPDATE
+redis   2       3           63d   True
+```
+
+`READY` shows the status of `Ready`. `REDIS UPDATE` and `SENTINEL UPDATE` show
+the reason of the conditions that report Redis and Sentinel pod updates. A
+column is empty when its condition does not exist. See
+[ADR-005](adr/ADR-005-status-reports-current-state-as-conditions.md) for the
+design.
+
 ### How many of each to run
 
 A failover survives losing a pod only if enough of each component is left to

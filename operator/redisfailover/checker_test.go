@@ -657,12 +657,12 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 		handler := rfOperator.NewRedisFailoverHandler(config, mrfs, mrfc, mrfh, mk, metrics.Dummy, log.Dummy)
 		assert.Error(handler.CheckAndHeal(rf))
 
-		if assert.NotEmpty(rf.Status.Conditions) {
-			last := rf.Status.Conditions[len(rf.Status.Conditions)-1]
-			assert.Equal(redisfailoverv1.AppStateMasterUnknown, last.Type)
-			// The message is a printer column, so it has to name the cause.
-			assert.Contains(last.Message, "could not be inspected")
-			assert.Contains(last.Message, "connection refused")
+		if known := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown); assert.NotNil(known) {
+			assert.Equal(redisfailoverv1.ConditionFalse, known.Status)
+			assert.Equal(redisfailoverv1.ReasonNodeNotInspected, known.Reason)
+			// The message is what kubectl describe shows, so it has to name the cause.
+			assert.Contains(known.Message, "could not be inspected")
+			assert.Contains(known.Message, "connection refused")
 		}
 		mrfs.AssertExpectations(t)
 	})
@@ -672,11 +672,12 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 
 		config := generateConfig()
 		rf := generateRF(false, false)
-		rf.Status.AddCondition(redisfailoverv1.ClusterCondition{
-			Status:  redisfailoverv1.ConditionTrue,
-			Type:    redisfailoverv1.AppStateMasterUnknown,
+		rf.Status.SetCondition(redisfailoverv1.Condition{
+			Type:    redisfailoverv1.ConditionMasterKnown,
+			Status:  redisfailoverv1.ConditionFalse,
+			Reason:  redisfailoverv1.ReasonNodeNotInspected,
 			Message: "already reported",
-		})
+		}, metav1.Now())
 
 		mrfs := &mRFService.RedisFailoverClient{}
 		mrfc := &mRFService.RedisFailoverCheck{}

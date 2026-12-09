@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/metrics"
 	"github.com/spotahome/redis-operator/service/redis"
@@ -201,23 +203,27 @@ func (r *RedisFailoverHandler) applyCredentialChange(rf *redisfailoverv1.RedisFa
 // reportMasterUnknown records on the RedisFailover that the operator is holding
 // off because it could not work out which node is the master.
 //
-// The message reaches `kubectl get redisfailover`, which is the difference
-// between a cluster that is visibly waiting on a named node and one that is
-// merely down while a reconcile fails every thirty seconds with nothing to show
-// for it.
+// MasterKnown goes False and its message names the cause, which is the
+// difference between a cluster that is visibly waiting on a named node and one
+// that is merely down while a reconcile fails every thirty seconds with nothing
+// to show for it.
 //
 // Only written when the state changes, since the condition would otherwise be
-// rewritten on every pass for as long as it lasts.
+// rewritten on every pass for as long as it lasts. The cause can read
+// differently from one pass to the next, so a hold already reported is left
+// as it is. Handle sets it True again at the end of a pass that gets that far.
 func (r *RedisFailoverHandler) reportMasterUnknown(rf *redisfailoverv1.RedisFailover, cause error) {
-	if len(rf.Status.Conditions) > 0 && rf.Status.Conditions[len(rf.Status.Conditions)-1].Type == redisfailoverv1.AppStateMasterUnknown {
+	if c := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown); c != nil && c.Status == redisfailoverv1.ConditionFalse {
 		return
 	}
 
-	rf.Status.AddCondition(redisfailoverv1.ClusterCondition{
-		Status:  redisfailoverv1.ConditionTrue,
-		Type:    redisfailoverv1.AppStateMasterUnknown,
-		Message: fmt.Sprintf("Not choosing a master: a Redis node could not be inspected, so one of them may still be the master: %s", cause),
-	})
+	rf.Status.SetCondition(redisfailoverv1.Condition{
+		Type:               redisfailoverv1.ConditionMasterKnown,
+		Status:             redisfailoverv1.ConditionFalse,
+		ObservedGeneration: rf.GetObjectMeta().GetGeneration(),
+		Reason:             redisfailoverv1.ReasonNodeNotInspected,
+		Message:            fmt.Sprintf("Not choosing a master: a Redis node could not be inspected, so one of them may still be the master: %s", cause),
+	}, metav1.Now())
 
 	if err := r.writeStatus(rf); err != nil {
 		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
