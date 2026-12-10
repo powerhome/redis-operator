@@ -23,7 +23,6 @@ Against the older definition, this operator still writes `Ready` and
 
 A rollback works with the new definition applied. Every condition field is
 optional, so an older operator can still write its own status under it.
-Measured on a kind cluster in both directions.
 
 On its first pass, the operator replaces the status that an older release
 wrote. That status holds `Pending`, `Ready` and `MasterUnknown` entries. A
