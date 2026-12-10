@@ -110,23 +110,21 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 	return nil
 }
 
-// reportReconciling marks a RedisFailover not Ready when the operator has not
-// answered for it yet, or when its spec changed since the last answer. It stays
-// so until a pass finds every pod Running. krane reads Ready only for the
-// generation in observedGeneration, so both are written together.
+// reportReconciling withdraws Ready when the spec changed since the last
+// answer, and writes the new generation to observedGeneration. Ready stays
+// unanswered until a pass finds every pod Running, and krane waits for it.
+//
+// It removes Ready instead of setting it False because of v5.3.0. That release
+// appends Ready only when the last entry has another type. After a rollback to
+// it, a Ready False entry stays until the next spec change, even with every pod
+// Running. ADR-005 records when Ready False can return.
 func (r *RedisFailoverHandler) reportReconciling(rf *redisfailoverv1.RedisFailover) error {
 	generation := rf.GetObjectMeta().GetGeneration()
-	if len(rf.Status.Conditions) > 0 && generation == rf.Status.ObservedGeneration {
+	if generation == rf.Status.ObservedGeneration {
 		return nil
 	}
 	rf.Status.ObservedGeneration = generation
-	rf.Status.SetCondition(redisfailoverv1.Condition{
-		Type:               redisfailoverv1.ConditionReady,
-		Status:             redisfailoverv1.ConditionFalse,
-		ObservedGeneration: generation,
-		Reason:             redisfailoverv1.ReasonReconciling,
-		Message:            fmt.Sprintf("Reconciling generation %d", generation),
-	}, metav1.Now())
+	rf.Status.RemoveCondition(redisfailoverv1.ConditionReady)
 	return r.writeStatus(rf)
 }
 
@@ -155,8 +153,8 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 // reportedRunning tells whether the status already says what a pass that
 // ends with every pod Running would write.
 //
-// It reads only the type and the status of each entry, which a CRD from before
-// ADR-005 also keeps. A check on the reason would see a change on every pass
+// It reads only the type and the status of each entry, which the v5.3.0 CRD
+// also keeps. A check on the reason would see a change on every pass
 // under that CRD, because the API server drops the reason. A list with stale
 // entries is not reported: an older operator appends them after a rollback,
 // and one write removes them.

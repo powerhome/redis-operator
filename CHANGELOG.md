@@ -36,8 +36,10 @@ the conditions below.
   current answer to each question, with `status`, `reason`, `message` and
   `lastTransitionTime`, and `status` can be `False`. Each condition is healthy
   when `True`. `Ready` keeps its meaning: a pass found every pod Running after
-  the last spec change. It goes `False` with reason `Reconciling` when the spec
-  changes, together with `observedGeneration`. `MasterKnown` takes the place of the
+  the last spec change. On a spec change the operator removes `Ready` and
+  writes the new `observedGeneration`. A rollback to v5.3.0 then still turns
+  `Ready` `True`, because v5.3.0 adds `Ready` only when the last entry has
+  another type. `MasterKnown` takes the place of the
   `MasterUnknown` entry: it goes `False` with reason `NodeNotInspected` and
   gives the error that kept the operator from inspecting the nodes, and in
   bootstrap mode it is `True` with reason `ExternalMaster`. `kubectl get

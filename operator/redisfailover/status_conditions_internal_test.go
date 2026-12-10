@@ -28,22 +28,19 @@ func failoverAtGeneration(generation int64) *redisfailoverv1.RedisFailover {
 	}
 }
 
-func TestReportReconcilingOnAFailoverWithNoAnswer(t *testing.T) {
+func TestReportReconcilingRecordsTheFirstGeneration(t *testing.T) {
 	assert := assert.New(t)
 	handler, client := statusHandler(true)
 	rf := failoverAtGeneration(3)
 
 	assert.NoError(handler.reportReconciling(rf))
 
-	ready := rf.Status.Condition(redisfailoverv1.ConditionReady)
-	assert.Equal(redisfailoverv1.ConditionFalse, ready.Status)
-	assert.Equal(redisfailoverv1.ReasonReconciling, ready.Reason)
-	assert.Equal(int64(3), rf.Status.ObservedGeneration,
-		"krane reads Ready only for the generation in observedGeneration, so both go in one write")
+	assert.Nil(rf.Status.Condition(redisfailoverv1.ConditionReady))
+	assert.Equal(int64(3), rf.Status.ObservedGeneration)
 	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 }
 
-func TestReportReconcilingOnANewGeneration(t *testing.T) {
+func TestReportReconcilingWithdrawsReadyOnANewGeneration(t *testing.T) {
 	assert := assert.New(t)
 	handler, client := statusHandler(true)
 	rf := failoverAtGeneration(3)
@@ -53,11 +50,32 @@ func TestReportReconcilingOnANewGeneration(t *testing.T) {
 	rf.Generation = 4
 	assert.NoError(handler.reportReconciling(rf))
 
-	ready := rf.Status.Condition(redisfailoverv1.ConditionReady)
-	assert.Equal(redisfailoverv1.ConditionFalse, ready.Status)
-	assert.Equal("Reconciling generation 4", ready.Message)
+	assert.Nil(rf.Status.Condition(redisfailoverv1.ConditionReady),
+		"krane waits while Ready is missing at the generation in observedGeneration")
+	assert.Equal(redisfailoverv1.ConditionTrue, rf.Status.Condition(redisfailoverv1.ConditionMasterKnown).Status)
 	assert.Equal(int64(4), rf.Status.ObservedGeneration)
 	client.AssertNumberOfCalls(t, "UpdateStatus", 3)
+}
+
+// v5.3.0 appends Ready True, once every pod is Running, only when the last
+// entry has another type, and it clears the list only on a new generation. So
+// after a rollback, the list this operator writes on a new generation must not
+// end in Ready, and must hold no Ready False that v5.3.0 would leave in place.
+func TestReportReconcilingLeavesReadyForV5_3_0ToAppend(t *testing.T) {
+	assert := assert.New(t)
+	handler, _ := statusHandler(true)
+	rf := failoverAtGeneration(4)
+	rf.Status.ObservedGeneration = 3
+	rf.Status.Conditions = []redisfailoverv1.Condition{
+		{Type: redisfailoverv1.ConditionMasterKnown, Status: redisfailoverv1.ConditionTrue},
+		{Type: redisfailoverv1.ConditionReady, Status: redisfailoverv1.ConditionTrue},
+	}
+
+	assert.NoError(handler.reportReconciling(rf))
+
+	for _, c := range rf.Status.Conditions {
+		assert.NotEqual(redisfailoverv1.ConditionReady, c.Type)
+	}
 }
 
 func TestReportReconcilingLeavesAnAnsweredGenerationAlone(t *testing.T) {
@@ -112,7 +130,7 @@ func TestReportRunningWritesOnlyWhenTheStatusLacksIt(t *testing.T) {
 	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 }
 
-// An operator from before ADR-005 that runs after a rollback appends a Ready
+// After a rollback, v5.3.0 appends a Ready
 // entry to a status this operator wrote, and its CRD drops each reason and
 // transition time. After the next upgrade, the first pass that finds every pod
 // Running writes the status in its current shape.
@@ -137,7 +155,7 @@ func TestReportRunningRewritesAStatusAfterARollback(t *testing.T) {
 	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 }
 
-// Under a CRD from before ADR-005 the API server drops each reason and
+// Under the v5.3.0 CRD the API server drops each reason and
 // transition time, so a status read back holds only types, statuses and
 // messages. That alone must not cause a write on each pass.
 func TestReportRunningLeavesAStatusWithoutReasonsAlone(t *testing.T) {
@@ -161,7 +179,7 @@ func TestReportRunningWaitsForEveryPod(t *testing.T) {
 
 	assert.NoError(t, handler.reportRunning(rf))
 
-	assert.Equal(t, redisfailoverv1.ConditionFalse, rf.Status.Condition(redisfailoverv1.ConditionReady).Status)
+	assert.Nil(t, rf.Status.Condition(redisfailoverv1.ConditionReady))
 	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 }
 

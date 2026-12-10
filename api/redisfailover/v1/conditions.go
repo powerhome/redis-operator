@@ -41,7 +41,6 @@ const (
 // CamelCase word.
 const (
 	ReasonRunning          = "Running"
-	ReasonReconciling      = "Reconciling"
 	ReasonFound            = "Found"
 	ReasonExternalMaster   = "ExternalMaster"
 	ReasonNodeNotInspected = "NodeNotInspected"
@@ -110,6 +109,20 @@ func (s *RedisFailoverStatus) SetCondition(c Condition, now metav1.Time) bool {
 	}
 	*current = c
 	return true
+}
+
+// RemoveCondition withdraws the answer to a question, with every repeat of its
+// type, and reports whether the list changed.
+func (s *RedisFailoverStatus) RemoveCondition(t ConditionType) bool {
+	kept := make([]Condition, 0, len(s.Conditions))
+	for _, c := range s.Conditions {
+		if c.Type != t {
+			kept = append(kept, c)
+		}
+	}
+	changed := len(kept) != len(s.Conditions)
+	s.Conditions = kept
+	return changed
 }
 
 // HasStaleConditions tells whether the list holds an entry that SetCondition

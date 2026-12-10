@@ -156,18 +156,19 @@ scripts and alerts, `message` is the sentence for people, and
 
 | Condition | `True` reasons | `False` reasons |
 |---|---|---|
-| `Ready` | `Running`: a pass found every pod Running after the last spec change | `Reconciling`: the spec changed, and a pass has not yet found every pod Running |
+| `Ready` | `Running`: a pass found every pod Running after the last spec change | None. On a spec change the operator removes `Ready` until a pass finds every pod Running |
 | `MasterKnown` | `Found`, or `ExternalMaster` in bootstrap mode | `NodeNotInspected`: the operator could not inspect every Redis node, so it does not choose a master. The message gives the error that kept it from inspecting the nodes |
 
-`Ready` does not wait for an update to finish. On a spec change it goes `False`,
-and it goes `True` again when every pod is Running, which can be before the
-operator replaces any pod. After that, `Ready` stays `True` until the next spec
+`Ready` does not wait for an update to finish. On a spec change the operator
+removes it, and writes it `True` again when every pod is Running, which can be
+before the operator replaces any pod. After that, `Ready` stays `True` until the next spec
 change, also when a pod stops. `MasterKnown` goes `True` again only at the end
 of a pass that finds every pod Running, so it can stay `False` while a pod is
 not Running. `status.observedGeneration` is the generation that
 `Ready` answers for. krane, through the annotation
 `krane.shopify.io/instance-rollout-conditions: "true"`, ends a deploy when
-`Ready` is `True` for the current generation.
+`Ready` is `True` for the current generation, and waits while `Ready` is
+missing.
 
 ```
 $ kubectl get redisfailover

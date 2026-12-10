@@ -52,7 +52,7 @@ Each condition is healthy when `True`, so a `False` condition is worth reading.
 
 | Condition | `True` reasons | `False` reasons |
 |---|---|---|
-| `Ready` | `Running` | `Reconciling` |
+| `Ready` | `Running` | `Reconciling`, once v5.3.0 is no rollback target |
 | `RedisUpdated` | `Complete` | `InProgress`, `Syncing`, `Stalled`, `WaitingForSentinels` |
 | `SentinelUpdated` | `Complete`, `Disabled` | `InProgress`, `NoAgreedMaster`, `CannotSpareOne` |
 | `MasterKnown` | `Found`, `ExternalMaster` | `NodeNotInspected` |
@@ -139,6 +139,17 @@ that the old CRD keeps, so it does not write status or log on each pass. `Ready`
 previous release can write its history entries under the new CRD. The cost is
 that the API server does not check the condition fields. Only the operator
 writes status.
+
+**While v5.3.0 is a rollback target, a spec change removes `Ready`.** v5.3.0
+appends `Ready` only when the last entry has another type, and it clears the
+list only on a new generation. After a rollback, a `Ready False` entry would
+stay until the next spec change, even with every pod Running, and krane would
+wait on it. With `Ready` removed, v5.3.0 appends `Ready True` once the pods run.
+krane waits while `Ready` is missing, as it waits on `False`. The `READY`
+column is empty during that time. `Ready False` with reason `Reconciling`
+returns in the same release as the switch to `metav1.Condition`. A rollback
+from that release lands on this one, which reads the status of `Ready`, not the
+type of the last entry.
 
 **The condition type is temporary.** Its fields match `metav1.Condition`, so a
 later release can switch to that type and to the apimachinery functions
