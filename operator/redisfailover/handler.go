@@ -133,42 +133,101 @@ func (r *RedisFailoverHandler) reportReconciling(rf *redisfailoverv1.RedisFailov
 // reportMasterUnknown stops a pass before it ends. It writes only when the
 // status does not already say so.
 func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) error {
-	if reportedRunning(rf) || !r.rfChecker.IsClusterRunning(rf) {
-		return nil
-	}
-	now := metav1.Now()
 	generation := rf.GetObjectMeta().GetGeneration()
-	rf.Status.ObservedGeneration = generation
-	rf.Status.SetCondition(redisfailoverv1.Condition{
+	ready := redisfailoverv1.Condition{
 		Type:               redisfailoverv1.ConditionReady,
 		Status:             redisfailoverv1.ConditionTrue,
 		ObservedGeneration: generation,
 		Reason:             redisfailoverv1.ReasonRunning,
 		Message:            "All pods are Running",
-	}, now)
-	rf.Status.SetCondition(masterKnown(rf, generation), now)
-	return r.writeStatus(rf)
+	}
+	master := masterKnown(rf, generation)
+	if (r.reported(rf, ready) && r.reported(rf, master)) || !r.rfChecker.IsClusterRunning(rf) {
+		return nil
+	}
+	rf.Status.ObservedGeneration = generation
+	return r.setConditions(rf, ready, master)
 }
 
-// reportedRunning tells whether the status already says what a pass that
-// ends with every pod Running would write.
+// reportMasterKnown answers that the master is known, once a pass has
+// inspected every Redis node.
+func (r *RedisFailoverHandler) reportMasterKnown(rf *redisfailoverv1.RedisFailover) error {
+	return r.setConditions(rf, masterKnown(rf, rf.GetObjectMeta().GetGeneration()))
+}
+
+// setConditions records each condition as the current answer to its
+// question. It writes the status once when anything changed, and then logs
+// each answer that changed.
 //
-// It reads only the type and the status of each entry, which the v5.3.0 CRD
-// also keeps. A check on the reason would see a change on every pass
-// under that CRD, because the API server drops the reason. A list with stale
-// entries is not reported: an older operator appends them after a rollback,
-// and one write removes them.
-func reportedRunning(rf *redisfailoverv1.RedisFailover) bool {
+// The log line goes out once for each change: at Warn when a condition goes
+// False, and at Info otherwise. The status and its transition times hold the
+// state between changes, so a line on each pass would add nothing. It goes
+// out only after the write succeeds. A pass that starts from an older copy of
+// the RedisFailover loses its write to a conflict, and the change it saw was
+// already logged.
+func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, conditions ...redisfailoverv1.Condition) error {
+	now := metav1.Now()
+	write := rf.Status.HasStaleConditions()
+	var changes []redisfailoverv1.Condition
+	for _, c := range conditions {
+		if r.reported(rf, c) {
+			continue
+		}
+		if !sameAnswer(rf.Status.Condition(c.Type), c) {
+			changes = append(changes, c)
+		}
+		rf.Status.SetCondition(c, now)
+		write = true
+	}
+	if !write {
+		return nil
+	}
+	if err := r.writeStatus(rf); err != nil {
+		return err
+	}
+	for _, c := range changes {
+		r.logChange(rf, c)
+	}
+	return nil
+}
+
+// reported tells whether the status already holds c as the answer to its
+// question. A list with stale entries holds no answer: an older operator
+// appends them after a rollback, and one write removes them.
+//
+// Under the CRD of v5.3.0 the API server drops the reason, the observed
+// generation and the transition time of each condition. A comparison on them
+// would find a change on every pass, so it reads only the status and the
+// message.
+func (r *RedisFailoverHandler) reported(rf *redisfailoverv1.RedisFailover, c redisfailoverv1.Condition) bool {
 	if rf.Status.HasStaleConditions() {
 		return false
 	}
-	for _, t := range []redisfailoverv1.ConditionType{redisfailoverv1.ConditionReady, redisfailoverv1.ConditionMasterKnown} {
-		c := rf.Status.Condition(t)
-		if c == nil || c.Status != redisfailoverv1.ConditionTrue {
-			return false
-		}
+	current := rf.Status.Condition(c.Type)
+	if current == nil || current.Status != c.Status || current.Message != c.Message {
+		return false
 	}
-	return true
+	if !r.config.ConditionsKeepReason {
+		return true
+	}
+	return current.Reason == c.Reason && current.ObservedGeneration == c.ObservedGeneration
+}
+
+// sameAnswer tells whether current gives the answer that c gives. A new
+// observed generation, or a reason that the CRD of v5.3.0 dropped, is no new
+// answer and logs nothing.
+func sameAnswer(current *redisfailoverv1.Condition, c redisfailoverv1.Condition) bool {
+	return current != nil && current.Status == c.Status && current.Message == c.Message &&
+		(current.Reason == c.Reason || current.Reason == "")
+}
+
+func (r *RedisFailoverHandler) logChange(rf *redisfailoverv1.RedisFailover, c redisfailoverv1.Condition) {
+	logger := r.logger.WithField("redisfailover", rf.Name).WithField("namespace", rf.Namespace)
+	if c.Status == redisfailoverv1.ConditionFalse {
+		logger.Warningf("%s is %s (%s): %s", c.Type, c.Status, c.Reason, c.Message)
+		return
+	}
+	logger.Infof("%s is %s (%s): %s", c.Type, c.Status, c.Reason, c.Message)
 }
 
 // masterKnown is the answer once a pass has found the master. In bootstrap

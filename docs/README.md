@@ -163,8 +163,8 @@ scripts and alerts, `message` is the sentence for people, and
 removes it, and writes it `True` again when every pod is Running, which can be
 before the operator replaces any pod. After that, `Ready` stays `True` until
 the next spec change, also when a pod stops. `MasterKnown` goes `True` again
-only at the end of a pass that finds every pod Running, so it can stay `False`
-while a pod is not Running. `status.observedGeneration` is the generation that
+in the first pass that inspects every Redis node and finds one master.
+`status.observedGeneration` is the generation that
 `Ready` answers for. krane, through the annotation
 `krane.shopify.io/instance-rollout-conditions: "true"`, ends a deploy when
 `Ready` is `True` for the current generation, and waits while `Ready` is

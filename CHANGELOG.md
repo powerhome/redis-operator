@@ -19,7 +19,9 @@ upgrades. Apply it with `kubectl apply --server-side`, because `kubectl apply
 Against the older definition, this operator still writes `Ready` and
 `observedGeneration`, so krane deploys end as before. The API server drops the
 `reason` and `lastTransitionTime` of each condition without an error, and
-`kubectl get` shows the old `STATUS` column.
+`kubectl get` shows the old `STATUS` column. The operator reads the definition
+when it starts, and logs one error that names it when it is the older one.
+Apply the new definition, then restart the operator.
 
 A rollback works with the new definition applied. Every condition field is
 optional, so an older operator can still write its own status under it.

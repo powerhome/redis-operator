@@ -300,7 +300,7 @@ func TestCheckAndHeal(t *testing.T) {
 
 			config := generateConfig()
 			mk := &mK8SService.Services{}
-			mrfs := &mRFService.RedisFailoverClient{}
+			mrfs := statusWritingClient()
 			mrfc := &mRFService.RedisFailoverCheck{}
 			mrfh := &mRFService.RedisFailoverHeal{}
 
@@ -507,7 +507,7 @@ func TestCheckAndHealAppliesACredentialChange(t *testing.T) {
 
 			config := generateConfig()
 			rf := generateRF(false, false)
-			mrfs := &mRFService.RedisFailoverClient{}
+			mrfs := statusWritingClient()
 			mrfc := &mRFService.RedisFailoverCheck{}
 			mrfh := &mRFService.RedisFailoverHeal{}
 			mk := &mK8SService.Services{}
@@ -599,7 +599,7 @@ func TestCheckAndHealBootstrapModeAppliesACredentialChange(t *testing.T) {
 
 			config := generateConfig()
 			rf := generateRF(false, true)
-			mrfs := &mRFService.RedisFailoverClient{}
+			mrfs := statusWritingClient()
 			mrfc := &mRFService.RedisFailoverCheck{}
 			mrfh := &mRFService.RedisFailoverHeal{}
 			mk := &mK8SService.Services{}
@@ -695,6 +695,35 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 
 		// The hold can last indefinitely, so writing it once is the point.
 		mrfs.AssertNotCalled(t, "UpdateStatus", rf)
+	})
+
+	// The hold ends in the first pass that inspects every node and finds one
+	// master, even when that pass stops before every pod is Running.
+	t.Run("ends the hold when the master is found", func(t *testing.T) {
+		assert := assert.New(t)
+
+		rf := generateRF(false, false)
+		rf.Status.SetCondition(redisfailoverv1.Condition{
+			Type:    redisfailoverv1.ConditionMasterKnown,
+			Status:  redisfailoverv1.ConditionFalse,
+			Reason:  redisfailoverv1.ReasonNodeNotInspected,
+			Message: "already reported",
+		}, metav1.Now())
+
+		mrfc := &mRFService.RedisFailoverCheck{}
+		mrfc.On("IsRedisRunning", rf).Once().Return(true)
+		mrfc.On("IsSentinelRunning", rf).Once().Return(true)
+		mrfc.On("GetNumberMasters", rf).Once().Return(1, nil)
+		mrfc.On("GetMasterIP", rf).Return("", errors.New("the pass stops here"))
+		mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
+		mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
+
+		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, &mRFService.RedisFailoverHeal{}, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+		assert.Error(handler.CheckAndHeal(rf))
+
+		known := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown)
+		assert.Equal(redisfailoverv1.ConditionTrue, known.Status)
+		assert.Equal(redisfailoverv1.ReasonFound, known.Reason)
 	})
 }
 
@@ -1201,7 +1230,7 @@ func TestUpdate(t *testing.T) {
 			rf := generateRF(false, test.bootstrapping)
 
 			config := generateConfig()
-			mrfs := &mRFService.RedisFailoverClient{}
+			mrfs := statusWritingClient()
 
 			mrfc := &mRFService.RedisFailoverCheck{}
 			mrfc.On("GetRedisesIPs", rf).Once().Return([]string{"0.0.0.0", "0.0.0.1", "1.1.1.1"}, nil)
@@ -1320,7 +1349,7 @@ func TestUpdateRedisesPodsWaitingOnFilesystemResize(t *testing.T) {
 			rf := generateRF(false, false)
 			config := generateConfig()
 
-			mrfs := &mRFService.RedisFailoverClient{}
+			mrfs := statusWritingClient()
 			mrfc := &mRFService.RedisFailoverCheck{}
 			mrfh := &mRFService.RedisFailoverHeal{}
 
@@ -1395,7 +1424,7 @@ func TestTheOnlyRedisIsReplacedWithoutAskingTheSentinels(t *testing.T) {
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", "master", rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	replacedMaster, err := handler.UpdateRedisesPods(rf)
 	assert.NoError(err)
@@ -1436,7 +1465,7 @@ func TestReplacingTheMasterEndsTheReconcile(t *testing.T) {
 	mrfh.On("SetRedisCustomConfig", master, rf).Once().Return(nil)
 	mrfh.On("DeletePod", "master", rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.CheckAndHeal(rf))
 
@@ -1511,7 +1540,7 @@ func TestCheckAndHealRepointsTheSentinelsBehindOneItCannotReach(t *testing.T) {
 	mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
 	mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	err := handler.CheckAndHeal(rf)
 	assert.ErrorContains(err, "i/o timeout")
@@ -1531,7 +1560,7 @@ func TestCheckAndHealAppliesSentinelSettingsWhenOneSentinelRefusesTheMaster(t *t
 
 	config := generateConfig()
 	rf := generateRF(false, false)
-	mrfs := &mRFService.RedisFailoverClient{}
+	mrfs := statusWritingClient()
 	mrfc := &mRFService.RedisFailoverCheck{}
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mk := &mK8SService.Services{}
@@ -1608,7 +1637,7 @@ func TestTheGateIsToldWhichPodIsBeingReplaced(t *testing.T) {
 		mrfh := &mRFService.RedisFailoverHeal{}
 		mrfh.On("DeletePod", "rfr-test-1", rf).Once().Return(nil)
 
-		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 		replacedMaster, err := handler.UpdateRedisesPods(rf)
 		assert.NoError(err)
@@ -1646,7 +1675,7 @@ func TestTheGateIsToldWhichPodIsBeingReplaced(t *testing.T) {
 		mrfh := &mRFService.RedisFailoverHeal{}
 		mrfh.On("DeletePod", "rfr-test-1", rf).Once().Return(nil)
 
-		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 		replacedMaster, err := handler.UpdateRedisesPods(rf)
 		assert.NoError(err)
@@ -1679,7 +1708,7 @@ func TestTheGateIsToldWhichPodIsBeingReplaced(t *testing.T) {
 		mrfh := &mRFService.RedisFailoverHeal{}
 		mrfh.On("DeletePod", "rfr-test-0", rf).Once().Return(nil)
 
-		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 		replacedMaster, err := handler.UpdateRedisesPods(rf)
 		assert.NoError(err)
@@ -1723,7 +1752,7 @@ func TestARefusedPodDoesNotBlockTheStalePodsBehindIt(t *testing.T) {
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", "rfr-test-2", rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	replacedMaster, err := handler.UpdateRedisesPods(rf)
 	assert.NoError(err)
@@ -1762,7 +1791,7 @@ func TestARefusedReplicaDoesNotHoldBackTheMaster(t *testing.T) {
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", "rfr-test-0", rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	replacedMaster, err := handler.UpdateRedisesPods(rf)
 	assert.NoError(err)
@@ -1816,7 +1845,7 @@ func TestCheckAndHealBootstrapModeAppliesSentinelSettingsWhenOneSentinelRefusesT
 	mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
 	mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	err := handler.CheckAndHeal(rf)
 	assert.ErrorContains(err, "Invalid IP address or hostname specified")
@@ -1868,11 +1897,19 @@ func TestCheckAndHealBootstrapModeRepointsTheSentinelsBehindOneItCannotReach(t *
 	mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
 	mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	err := handler.CheckAndHeal(rf)
 	assert.ErrorContains(err, "i/o timeout")
 
 	mrfc.AssertExpectations(t)
 	mrfh.AssertExpectations(t)
+}
+
+// statusWritingClient accepts status writes. A pass that finds the master
+// records MasterKnown True.
+func statusWritingClient() *mRFService.RedisFailoverClient {
+	c := &mRFService.RedisFailoverClient{}
+	c.On("UpdateStatus", mock.Anything).Maybe().Return(&redisfailoverv1.RedisFailover{}, nil)
+	return c
 }

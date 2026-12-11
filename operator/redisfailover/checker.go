@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/metrics"
 	"github.com/spotahome/redis-operator/service/redis"
@@ -211,21 +209,21 @@ func (r *RedisFailoverHandler) applyCredentialChange(rf *redisfailoverv1.RedisFa
 // Only written when the state changes, since the condition would otherwise be
 // rewritten on every pass for as long as it lasts. The cause can read
 // differently from one pass to the next, so a hold already reported is left
-// as it is. Handle sets it True again at the end of a pass that gets that far.
+// as it is. checkAndHeal sets it True again in the first pass that inspects
+// every node.
 func (r *RedisFailoverHandler) reportMasterUnknown(rf *redisfailoverv1.RedisFailover, cause error) {
 	if c := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown); c != nil && c.Status == redisfailoverv1.ConditionFalse {
 		return
 	}
 
-	rf.Status.SetCondition(redisfailoverv1.Condition{
+	err := r.setConditions(rf, redisfailoverv1.Condition{
 		Type:               redisfailoverv1.ConditionMasterKnown,
 		Status:             redisfailoverv1.ConditionFalse,
 		ObservedGeneration: rf.GetObjectMeta().GetGeneration(),
 		Reason:             redisfailoverv1.ReasonNodeNotInspected,
 		Message:            fmt.Sprintf("Not choosing a master: a Redis node could not be inspected, so one of them may still be the master: %s", cause),
-	}, metav1.Now())
-
-	if err := r.writeStatus(rf); err != nil {
+	})
+	if err != nil {
 		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
 			Errorf("Error attempting to update RedisFailover Status: %s", err)
 	}
@@ -370,6 +368,13 @@ func (r *RedisFailoverHandler) checkAndHeal(rf *redisfailoverv1.RedisFailover) e
 
 	case 1:
 		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.NUMBER_OF_MASTERS, metrics.NOT_APPLICABLE, nil)
+		// Here, not at the end of the pass, because a pass can stop later for
+		// other reasons, and a node that answers again ends the hold that
+		// reportMasterUnknown recorded.
+		if err := r.reportMasterKnown(rf); err != nil {
+			r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
+				Errorf("Error attempting to update RedisFailover Status: %s", err)
+		}
 	default:
 		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.NUMBER_OF_MASTERS, metrics.NOT_APPLICABLE, errors.New("multiple masters detected"))
 		return errors.New("more than one master, fix manually")
