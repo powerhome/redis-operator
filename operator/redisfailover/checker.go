@@ -35,11 +35,11 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 	// No perform updates when nodes are syncing, still not connected, etc.
 	for _, rip := range redises {
 		if rip != masterIP {
-			ready, err := r.rfChecker.CheckRedisSlavesReady(rip, rf)
+			sync, err := r.rfChecker.CheckRedisReplicaSync(rip, rf)
 			if err != nil {
 				return false, err
 			}
-			if !ready {
+			if !sync.Ready {
 				return false, nil
 			}
 		}

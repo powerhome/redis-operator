@@ -43,7 +43,7 @@ type RedisFailoverCheck interface {
 	GetSentinelsPods(rFailover *redisfailoverv1.RedisFailover) ([]string, error)
 	CheckSentinelsCanSpareOne(rFailover *redisfailoverv1.RedisFailover, reporting, losing int32) error
 	GetRedisesPodsWaitingOnFilesystemResize(rFailover *redisfailoverv1.RedisFailover) (map[string]bool, error)
-	CheckRedisSlavesReady(slaveIP string, rFailover *redisfailoverv1.RedisFailover) (bool, error)
+	CheckRedisReplicaSync(ip string, rFailover *redisfailoverv1.RedisFailover) (redis.ReplicaSync, error)
 	IsRedisRunning(rFailover *redisfailoverv1.RedisFailover) bool
 	IsSentinelRunning(rFailover *redisfailoverv1.RedisFailover) bool
 	IsClusterRunning(rFailover *redisfailoverv1.RedisFailover) bool
@@ -726,15 +726,17 @@ func (r *RedisFailoverChecker) GetPodRevisionHash(podName string, rFailover *red
 	return val, nil
 }
 
-// CheckRedisSlavesReady returns true if the slave is ready (sync, connected, etc)
-func (r *RedisFailoverChecker) CheckRedisSlavesReady(ip string, rFailover *redisfailoverv1.RedisFailover) (bool, error) {
+// CheckRedisReplicaSync reads what a replica says about its link to its
+// master: whether it is in sync and, on Redis 8.2 and later, whether its sync
+// has stalled.
+func (r *RedisFailoverChecker) CheckRedisReplicaSync(ip string, rFailover *redisfailoverv1.RedisFailover) (redis.ReplicaSync, error) {
 	password, err := k8s.GetRedisPassword(r.k8sService, rFailover)
 	if err != nil {
-		return false, err
+		return redis.ReplicaSync{}, err
 	}
 
 	port := rFailover.Spec.Redis.Port.ToString()
-	return r.redisClient.SlaveIsReady(ip, port, password)
+	return r.redisClient.ReplicaSync(ip, port, password)
 }
 
 // IsRedisRunning returns true if all the pods are Running

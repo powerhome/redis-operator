@@ -20,6 +20,7 @@ import (
 	mRFService "github.com/spotahome/redis-operator/mocks/operator/redisfailover/service"
 	mK8SService "github.com/spotahome/redis-operator/mocks/service/k8s"
 	rfOperator "github.com/spotahome/redis-operator/operator/redisfailover"
+	"github.com/spotahome/redis-operator/service/redis"
 )
 
 func TestCheckAndHeal(t *testing.T) {
@@ -325,9 +326,9 @@ func TestCheckAndHeal(t *testing.T) {
 				mrfh.On("SetRedisCustomConfig", "0.0.0.1", rf).Once().Return(nil)
 				mrfh.On("SetRedisCustomConfig", "0.0.0.2", rf).Once().Return(nil)
 				mrfh.On("SetRedisCustomConfig", "0.0.0.3", rf).Once().Return(nil)
-				mrfc.On("CheckRedisSlavesReady", "0.0.0.1", rf).Once().Return(true, nil)
-				mrfc.On("CheckRedisSlavesReady", "0.0.0.2", rf).Once().Return(true, nil)
-				mrfc.On("CheckRedisSlavesReady", "0.0.0.3", rf).Once().Return(true, nil)
+				mrfc.On("CheckRedisReplicaSync", "0.0.0.1", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
+				mrfc.On("CheckRedisReplicaSync", "0.0.0.2", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
+				mrfc.On("CheckRedisReplicaSync", "0.0.0.3", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 				mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("1", nil)
 				mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 				mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
@@ -614,7 +615,7 @@ func TestCheckAndHealBootstrapModeAppliesACredentialChange(t *testing.T) {
 			} else {
 				// Reached only if the probe let the flow through.
 				mrfc.On("GetRedisesIPs", rf).Twice().Return([]string{"0.0.0.1"}, nil)
-				mrfc.On("CheckRedisSlavesReady", "0.0.0.1", rf).Once().Return(true, nil)
+				mrfc.On("CheckRedisReplicaSync", "0.0.0.1", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 				mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("1", nil)
 				mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 				mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
@@ -1246,7 +1247,7 @@ func TestUpdate(t *testing.T) {
 
 			for _, pod := range test.pods {
 				if !pod.master {
-					mrfc.On("CheckRedisSlavesReady", pod.pod.Status.PodIP, rf).Once().Return(pod.ready, nil)
+					mrfc.On("CheckRedisReplicaSync", pod.pod.Status.PodIP, rf).Once().Return(redis.ReplicaSync{Ready: pod.ready}, nil)
 				}
 				if !pod.ready {
 					next = false
@@ -1355,8 +1356,8 @@ func TestUpdateRedisesPodsWaitingOnFilesystemResize(t *testing.T) {
 
 			mrfc.On("GetRedisesIPs", rf).Once().Return([]string{"0.0.0.0", "0.0.0.1"}, nil)
 			mrfc.On("GetMasterIP", rf).Once().Return("1.1.1.1", nil)
-			mrfc.On("CheckRedisSlavesReady", "0.0.0.0", rf).Once().Return(true, nil)
-			mrfc.On("CheckRedisSlavesReady", "0.0.0.1", rf).Once().Return(true, nil)
+			mrfc.On("CheckRedisReplicaSync", "0.0.0.0", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
+			mrfc.On("CheckRedisReplicaSync", "0.0.0.1", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 
 			// Every pod already runs the current pod template. A waiting claim
 			// is the only thing that can cause a replacement here.
@@ -1622,8 +1623,8 @@ func TestTheGateIsToldWhichPodIsBeingReplaced(t *testing.T) {
 		mrfc := &mRFService.RedisFailoverCheck{}
 		mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, replica, "3.3.3.3"}, nil)
 		mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
-		mrfc.On("CheckRedisSlavesReady", replica, rf).Once().Return(true, nil)
-		mrfc.On("CheckRedisSlavesReady", "3.3.3.3", rf).Once().Return(true, nil)
+		mrfc.On("CheckRedisReplicaSync", replica, rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
+		mrfc.On("CheckRedisReplicaSync", "3.3.3.3", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 		mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
 		mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 		mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{"rfr-test-1"}, nil)
@@ -1661,7 +1662,7 @@ func TestTheGateIsToldWhichPodIsBeingReplaced(t *testing.T) {
 		mrfc := &mRFService.RedisFailoverCheck{}
 		mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, replica}, nil)
 		mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
-		mrfc.On("CheckRedisSlavesReady", replica, rf).Once().Return(true, nil)
+		mrfc.On("CheckRedisReplicaSync", replica, rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 		mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
 		mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 		mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{"rfr-test-1"}, nil)
@@ -1735,8 +1736,8 @@ func TestARefusedPodDoesNotBlockTheStalePodsBehindIt(t *testing.T) {
 	mrfc := &mRFService.RedisFailoverCheck{}
 	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, healthy, unpromotable}, nil)
 	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
-	mrfc.On("CheckRedisSlavesReady", healthy, rf).Once().Return(true, nil)
-	mrfc.On("CheckRedisSlavesReady", unpromotable, rf).Once().Return(true, nil)
+	mrfc.On("CheckRedisReplicaSync", healthy, rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
+	mrfc.On("CheckRedisReplicaSync", unpromotable, rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
 	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 	// Sorted by name, as the Kubernetes API returns them, so the healthy pod is
@@ -1774,8 +1775,8 @@ func TestARefusedReplicaDoesNotHoldBackTheMaster(t *testing.T) {
 	mrfc := &mRFService.RedisFailoverCheck{}
 	mrfc.On("GetRedisesIPs", rf).Once().Return([]string{master, onlyCandidate, unpromotable}, nil)
 	mrfc.On("GetMasterIP", rf).Once().Return(master, nil)
-	mrfc.On("CheckRedisSlavesReady", onlyCandidate, rf).Once().Return(true, nil)
-	mrfc.On("CheckRedisSlavesReady", unpromotable, rf).Once().Return(true, nil)
+	mrfc.On("CheckRedisReplicaSync", onlyCandidate, rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
+	mrfc.On("CheckRedisReplicaSync", unpromotable, rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
 	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{"rfr-test-1", "rfr-test-2"}, nil)
@@ -1820,7 +1821,7 @@ func TestCheckAndHealBootstrapModeAppliesSentinelSettingsWhenOneSentinelRefusesT
 	mrfc.On("IsRedisRunning", rf).Once().Return(true)
 	mrfc.On("GetNumberMasters", rf).Once().Return(0, nil)
 	mrfc.On("GetRedisesIPs", rf).Twice().Return([]string{"0.0.0.1"}, nil)
-	mrfc.On("CheckRedisSlavesReady", "0.0.0.1", rf).Once().Return(true, nil)
+	mrfc.On("CheckRedisReplicaSync", "0.0.0.1", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("1", nil)
 	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
@@ -1873,7 +1874,7 @@ func TestCheckAndHealBootstrapModeRepointsTheSentinelsBehindOneItCannotReach(t *
 	mrfc.On("IsRedisRunning", rf).Once().Return(true)
 	mrfc.On("GetNumberMasters", rf).Once().Return(0, nil)
 	mrfc.On("GetRedisesIPs", rf).Twice().Return([]string{"0.0.0.1"}, nil)
-	mrfc.On("CheckRedisSlavesReady", "0.0.0.1", rf).Once().Return(true, nil)
+	mrfc.On("CheckRedisReplicaSync", "0.0.0.1", rf).Once().Return(redis.ReplicaSync{Ready: true}, nil)
 	mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("1", nil)
 	mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
 	mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{}, nil)
