@@ -9,6 +9,49 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 
 ## Unreleased
 
+### Upgrade note
+
+Apply the custom resource definition from this release before you upgrade the
+operator. The chart carries it in `crds/`, which Helm installs once and never
+upgrades. Apply it with `kubectl apply --server-side`, because `kubectl apply
+-f` fails on this definition with `metadata.annotations: Too long`.
+
+Against the older definition, this operator still writes `Ready` and
+`observedGeneration`, so krane deploys end as before. The API server drops the
+`reason` and `lastTransitionTime` of each condition without an error, and
+`kubectl get` shows the old `STATUS` column.
+
+A rollback works with the new definition applied. Every condition field is
+optional, so an older operator can still write its own status under it.
+
+On its first pass, the operator replaces the status that an older release
+wrote. That status holds `Pending`, `Ready` and `MasterUnknown` entries. A
+script, alert or runbook that reads them, or the `STATUS` column, must move to
+the conditions below.
+
+### Changed
+
+- Report status as one condition per question. `status.conditions` holds the
+  current answer to each question, with `status`, `reason`, `message` and
+  `lastTransitionTime`, and `status` can be `False`. Each condition is healthy
+  when `True`. `Ready` keeps its meaning: a pass found every pod Running after
+  the last spec change. On a spec change the operator removes `Ready` and
+  writes the new `observedGeneration`. A rollback to v5.3.0 then still turns
+  `Ready` `True`, because v5.3.0 adds `Ready` only when the last entry has
+  another type. `MasterKnown` takes the place of the
+  `MasterUnknown` entry: it goes `False` with reason `NodeNotInspected` and
+  gives the error that kept the operator from inspecting the nodes, and in
+  bootstrap mode it is `True` with reason `ExternalMaster`. `kubectl get
+  redisfailover` shows `READY`, `REDIS UPDATE` and `SENTINEL UPDATE` in place of
+  `STATUS`. The two update columns stay empty until the operator reports those
+  conditions. See
+  [ADR-005](docs/adr/ADR-005-status-reports-current-state-as-conditions.md).
+- Show the name once in `kubectl get redisfailover`. The API server always
+  shows the name first, and the definition also declared it as a column.
+- Go code that imports `api/redisfailover/v1` must move from `ClusterCondition`,
+  `AppState` and `RedisFailoverStatus.AddCondition` to `Condition` and
+  `RedisFailoverStatus.SetCondition`.
+
 ## [v5.3.0] - 2026-11-19
 
 ### Upgrade note
