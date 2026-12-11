@@ -31,6 +31,7 @@ type RedisFailoverCheck interface {
 	GetMasterIP(rFailover *redisfailoverv1.RedisFailover) (string, error)
 	GetNumberMasters(rFailover *redisfailoverv1.RedisFailover) (int, error)
 	GetRedisesIPs(rFailover *redisfailoverv1.RedisFailover) ([]string, error)
+	GetRedisesAddresses(rFailover *redisfailoverv1.RedisFailover) (map[string]string, error)
 	GetSentinelsIPs(rFailover *redisfailoverv1.RedisFailover) ([]string, error)
 	GetSentinelsAddresses(rFailover *redisfailoverv1.RedisFailover) (map[string]string, error)
 	GetMaxRedisPodTime(rFailover *redisfailoverv1.RedisFailover) (time.Duration, error)
@@ -469,6 +470,23 @@ func (r *RedisFailoverChecker) GetRedisesIPs(rf *redisfailoverv1.RedisFailover) 
 		}
 	}
 	return redises, nil
+}
+
+// GetRedisesAddresses maps each running Redis pod to its address, so a
+// report can name the pod that an address belongs to.
+func (r *RedisFailoverChecker) GetRedisesAddresses(rf *redisfailoverv1.RedisFailover) (map[string]string, error) {
+	pods, err := r.k8sService.GetStatefulSetPods(rf.Namespace, GetRedisName(rf))
+	if err != nil {
+		return nil, err
+	}
+
+	addresses := map[string]string{}
+	for _, rp := range pods.Items {
+		if rp.Status.Phase == corev1.PodRunning && rp.DeletionTimestamp == nil {
+			addresses[rp.ObjectMeta.Name] = rp.Status.PodIP
+		}
+	}
+	return addresses, nil
 }
 
 func (r *RedisFailoverChecker) getSentinelPods(rf *redisfailoverv1.RedisFailover) (*corev1.PodList, error) {

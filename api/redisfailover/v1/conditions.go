@@ -19,14 +19,19 @@ const (
 	// Redis node, so one of them may still be the master. The operator holds
 	// off rather than act on a guess, and the hold has no time limit.
 	ConditionMasterKnown ConditionType = "MasterKnown"
+	// ConditionRedisUpdated is True when every Redis pod runs the current pod
+	// template. While it is False, the reason says why the operator holds the
+	// next replacement, and the message names the pods.
+	ConditionRedisUpdated ConditionType = "RedisUpdated"
 )
 
 // The types the operator writes. An entry of any other type, such as the
 // Pending and MasterUnknown entries that v5.3.0 and earlier releases write, is
 // dropped on the next write.
 var conditionTypes = map[ConditionType]bool{
-	ConditionReady:       true,
-	ConditionMasterKnown: true,
+	ConditionReady:        true,
+	ConditionMasterKnown:  true,
+	ConditionRedisUpdated: true,
 }
 
 type ConditionStatus string
@@ -44,6 +49,12 @@ const (
 	ReasonFound            = "Found"
 	ReasonExternalMaster   = "ExternalMaster"
 	ReasonNodeNotInspected = "NodeNotInspected"
+
+	ReasonComplete            = "Complete"
+	ReasonInProgress          = "InProgress"
+	ReasonSyncing             = "Syncing"
+	ReasonStalled             = "Stalled"
+	ReasonWaitingForSentinels = "WaitingForSentinels"
 )
 
 // Condition has the fields of metav1.Condition, with none of them required.

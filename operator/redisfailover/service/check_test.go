@@ -1691,3 +1691,23 @@ func TestCheckSentinelsCanFailoverExcludesThePodBeingReplaced(t *testing.T) {
 		})
 	}
 }
+
+func TestGetRedisesAddressesNamesOnlyRunningPods(t *testing.T) {
+	rf := generateRF()
+	gone := metav1.Now()
+	pods := &corev1.PodList{
+		Items: []corev1.Pod{
+			{ObjectMeta: metav1.ObjectMeta{Name: "rfr-test-0"}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "rfr-test-1"}, Status: corev1.PodStatus{Phase: corev1.PodPending, PodIP: "10.0.0.2"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "rfr-test-2", DeletionTimestamp: &gone}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.3"}},
+		},
+	}
+	ms := &mK8SService.Services{}
+	ms.On("GetStatefulSetPods", namespace, rfservice.GetRedisName(rf)).Once().Return(pods, nil)
+
+	checker := rfservice.NewRedisFailoverChecker(ms, &mRedisService.Client{}, log.DummyLogger{}, metrics.Dummy)
+	addresses, err := checker.GetRedisesAddresses(rf)
+
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{"rfr-test-0": "10.0.0.1"}, addresses)
+}

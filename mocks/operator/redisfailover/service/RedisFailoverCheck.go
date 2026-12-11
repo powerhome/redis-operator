@@ -955,6 +955,68 @@ func (_c *RedisFailoverCheck_GetPodRevisionHash_Call) RunAndReturn(run func(podN
 	return _c
 }
 
+// GetRedisesAddresses provides a mock function for the type RedisFailoverCheck
+func (_mock *RedisFailoverCheck) GetRedisesAddresses(rFailover *v1.RedisFailover) (map[string]string, error) {
+	ret := _mock.Called(rFailover)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetRedisesAddresses")
+	}
+
+	var r0 map[string]string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(*v1.RedisFailover) (map[string]string, error)); ok {
+		return returnFunc(rFailover)
+	}
+	if returnFunc, ok := ret.Get(0).(func(*v1.RedisFailover) map[string]string); ok {
+		r0 = returnFunc(rFailover)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(map[string]string)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(*v1.RedisFailover) error); ok {
+		r1 = returnFunc(rFailover)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RedisFailoverCheck_GetRedisesAddresses_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetRedisesAddresses'
+type RedisFailoverCheck_GetRedisesAddresses_Call struct {
+	*mock.Call
+}
+
+// GetRedisesAddresses is a helper method to define mock.On call
+//   - rFailover *v1.RedisFailover
+func (_e *RedisFailoverCheck_Expecter) GetRedisesAddresses(rFailover any) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	return &RedisFailoverCheck_GetRedisesAddresses_Call{Call: _e.mock.On("GetRedisesAddresses", rFailover)}
+}
+
+func (_c *RedisFailoverCheck_GetRedisesAddresses_Call) Run(run func(rFailover *v1.RedisFailover)) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *v1.RedisFailover
+		if args[0] != nil {
+			arg0 = args[0].(*v1.RedisFailover)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *RedisFailoverCheck_GetRedisesAddresses_Call) Return(stringToString map[string]string, err error) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	_c.Call.Return(stringToString, err)
+	return _c
+}
+
+func (_c *RedisFailoverCheck_GetRedisesAddresses_Call) RunAndReturn(run func(rFailover *v1.RedisFailover) (map[string]string, error)) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetRedisesIPs provides a mock function for the type RedisFailoverCheck
 func (_mock *RedisFailoverCheck) GetRedisesIPs(rFailover *v1.RedisFailover) ([]string, error) {
 	ret := _mock.Called(rFailover)

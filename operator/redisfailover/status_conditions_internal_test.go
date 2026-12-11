@@ -13,6 +13,7 @@ import (
 	"github.com/spotahome/redis-operator/log"
 	"github.com/spotahome/redis-operator/metrics"
 	mRFService "github.com/spotahome/redis-operator/mocks/operator/redisfailover/service"
+	"github.com/spotahome/redis-operator/service/redis"
 )
 
 func statusHandler(running bool) (*RedisFailoverHandler, *mRFService.RedisFailoverClient) {
@@ -326,4 +327,13 @@ func TestReportRunningReturnsAFailedWrite(t *testing.T) {
 	handler := NewRedisFailoverHandler(Config{}, client, checker, nil, nil, metrics.Dummy, log.Dummy)
 
 	assert.Error(t, handler.reportRunning(failoverAtGeneration(1)))
+}
+
+// In bootstrap mode every pod is a replica, so the pod that waits can be the
+// replica that cannot sync.
+func TestSyncHoldNamesAPodThatWaitsOnItselfOnce(t *testing.T) {
+	c := syncHold("rfr-boot-0", "rfr-boot-0", redis.ReplicaSync{MasterHost: "rfrm-redis", SyncAttempts: 31})
+
+	assert.Equal(t, redisfailoverv1.ReasonStalled, c.Reason)
+	assert.Equal(t, "Holding rfr-boot-0: it cannot finish its sync with rfrm-redis. Its link is down after three or more sync attempts", c.Message)
 }
