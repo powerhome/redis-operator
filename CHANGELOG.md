@@ -31,6 +31,18 @@ wrote. That status holds `Pending`, `Ready` and `MasterUnknown` entries. A
 script, alert or runbook that reads them, or the `STATUS` column, must move to
 the conditions below.
 
+### Added
+
+- Say why a Redis or Sentinel pod update is held. `RedisUpdated` is `False`
+  with reason `Syncing` while a replica is not in sync. It is `Stalled` when
+  the replica's link is down after three or more sync attempts, and
+  `WaitingForSentinels` when the Sentinels could not carry out a failover. `SentinelUpdated` is `False` with
+  reason `NoAgreedMaster` or `CannotSpareOne`. Both are `InProgress` in the
+  pass that replaces a pod, and `True` with reason `Complete` when every pod
+  runs the current pod template. `SentinelUpdated` is `True` with reason
+  `Disabled` in bootstrap mode without Sentinels. The message names the pods.
+  `Stalled` needs Redis 8.2 or later. Older versions show `Syncing` only.
+
 ### Changed
 
 - Report status as one condition per question. `status.conditions` holds the
@@ -45,9 +57,13 @@ the conditions below.
   gives the error that kept the operator from inspecting the nodes, and in
   bootstrap mode it is `True` with reason `ExternalMaster`. `kubectl get
   redisfailover` shows `READY`, `REDIS UPDATE` and `SENTINEL UPDATE` in place of
-  `STATUS`. The two update columns stay empty until the operator reports those
-  conditions. See
+  `STATUS`. See
   [ADR-005](docs/adr/ADR-005-status-reports-current-state-as-conditions.md).
+- Log the `Waiting to replace` lines at Debug. `RedisUpdated` and
+  `SentinelUpdated` give the same cause, and the operator logs each change of a
+  condition once, at Warn when it goes `False`. A log alert on the text
+  `Waiting to replace` must move to those conditions or to the log line of the
+  change.
 - Show the name once in `kubectl get redisfailover`. The API server always
   shows the name first, and the definition also declared it as a column.
 - Go code that imports `api/redisfailover/v1` must move from `ClusterCondition`,
