@@ -31,7 +31,7 @@ type Client interface {
 	GetSentinelMonitor(ip string, port string) (string, string, error)
 	SetCustomSentinelConfig(ip string, port string, configs []string) error
 	SetCustomRedisConfig(ip string, port string, configs []string, password string) error
-	SlaveIsReady(ip, port, password string) (bool, error)
+	ReplicaSync(ip, port, password string) (ReplicaSync, error)
 	SentinelCheckQuorum(ip string, port string) error
 	ReplicasUp(ip string, port string, leaving InstanceAddress) (int32, error)
 }
@@ -62,9 +62,7 @@ const (
 	redisConnectedSlavesREString = "connected_slaves:([0-9]+)"
 	redisRoleMaster              = "role:master"
 	redisSyncing                 = "master_sync_in_progress:1"
-	// What a replica reports before anything has told it who its master is.
-	redisToldNoMaster = "master_host:" + NoMasterYet
-	redisLinkUp       = "master_link_status:up"
+	redisLinkUp                  = "master_link_status:up"
 
 	redisPort  = "6379"
 	masterName = "mymaster"
@@ -575,7 +573,8 @@ func (c *client) getConfigParameters(config string) (parameter string, value str
 	return s[0], strings.Join(s[1:], " "), nil
 }
 
-func (c *client) SlaveIsReady(ip, port, password string) (bool, error) {
+// ReplicaSync reads what a replica says about its link to its master.
+func (c *client) ReplicaSync(ip, port, password string) (ReplicaSync, error) {
 	options := &rediscli.Options{
 		Addr:     net.JoinHostPort(ip, port),
 		Password: password,
@@ -585,15 +584,11 @@ func (c *client) SlaveIsReady(ip, port, password string) (bool, error) {
 	defer rClient.Close()
 	info, err := rClient.Info(context.TODO(), "replication").Result()
 	if err != nil {
-		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, strings.Split(rClient.Options().Addr, ":")[0], metrics.SLAVE_IS_READY, metrics.FAIL, getRedisError(err))
-		return false, err
+		c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.SLAVE_IS_READY, metrics.FAIL, getRedisError(err))
+		return ReplicaSync{}, err
 	}
-
-	ok := !strings.Contains(info, redisSyncing) &&
-		!strings.Contains(info, redisToldNoMaster) &&
-		strings.Contains(info, redisLinkUp)
-	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, strings.Split(rClient.Options().Addr, ":")[0], metrics.SLAVE_IS_READY, metrics.SUCCESS, metrics.NOT_APPLICABLE)
-	return ok, nil
+	c.metricsRecorder.RecordRedisOperation(metrics.KIND_REDIS, ip, metrics.SLAVE_IS_READY, metrics.SUCCESS, metrics.NOT_APPLICABLE)
+	return parseReplicaSync(info), nil
 }
 
 // How Redis says it is unhappy with the credential it was offered. Matching on

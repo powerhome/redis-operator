@@ -158,27 +158,43 @@ scripts and alerts, `message` is the sentence for people, and
 |---|---|---|
 | `Ready` | `Running`: a pass found every pod Running after the last spec change | None. On a spec change the operator removes `Ready` until a pass finds every pod Running |
 | `MasterKnown` | `Found`, or `ExternalMaster` in bootstrap mode | `NodeNotInspected`: the operator could not inspect every Redis node, so it does not choose a master. The message gives the error that kept it from inspecting the nodes |
+| `RedisUpdated` | `Complete`: every Redis pod runs the current pod template | `InProgress`: the operator replaced the pod that the message names. `Syncing`: a replica is not in sync, so the next replacement waits. `Stalled`: the replica's link is down after three or more sync attempts, so its sync cannot finish. `WaitingForSentinels`: the Sentinels could not carry out a failover without the pod. |
+| `SentinelUpdated` | `Complete`: every Sentinel pod runs the current pod template. `Disabled`: bootstrap mode runs no Sentinels. | `InProgress`: the operator replaced the Sentinel that the message names. `NoAgreedMaster`: the operator cannot find the master to compare the Sentinels with. `CannotSpareOne`: too few Sentinels agree on the master to lose one. |
 
 `Ready` does not wait for an update to finish. On a spec change the operator
 removes it, and writes it `True` again when every pod is Running, which can be
 before the operator replaces any pod. After that, `Ready` stays `True` until
 the next spec change, also when a pod stops. `MasterKnown` goes `True` again
-only at the end of a pass that finds every pod Running, so it can stay `False`
-while a pod is not Running. `status.observedGeneration` is the generation that
+in the first pass that inspects every Redis node and finds one master.
+`status.observedGeneration` is the generation that
 `Ready` answers for. krane, through the annotation
 `krane.shopify.io/instance-rollout-conditions: "true"`, ends a deploy when
 `Ready` is `True` for the current generation, and waits while `Ready` is
 missing.
 
+The operator replaces one pod at a time, and a healthy roll shows `Syncing`
+while each new replica syncs. `Stalled` is the hold that does not end without
+help. The message names the pod that waits and the replica it waits on. A
+`Stalled` sync shows only on Redis 8.2 and later, which report
+`master_current_sync_attempts`. On older versions the reason stays `Syncing`,
+and the message says that this version does not report a stalled sync. A
+replica out of sync with no pod to replace holds nothing, so the reason is
+`Complete`.
+
+The operator logs each change of a condition once: at Warn when it goes
+`False`, and at Info otherwise. The `Waiting to replace` lines log at Debug.
+
 ```
 $ kubectl get redisfailover
 NAME    REDIS   SENTINELS   AGE   READY   REDIS UPDATE   SENTINEL UPDATE
-redis   2       3           63d   True
+redis   2       3           63d   True    Complete       Complete
+boot    2       3           12d   True    Stalled        Disabled
 ```
 
 `READY` shows the status of `Ready`. `REDIS UPDATE` and `SENTINEL UPDATE` show
-the reason of the conditions that report Redis and Sentinel pod updates. A
-column is empty when its condition does not exist. See
+the reason of `RedisUpdated` and `SentinelUpdated`. A column is empty until the
+operator writes its condition. `kubectl describe redisfailover` shows the
+messages. See
 [ADR-005](adr/ADR-005-status-reports-current-state-as-conditions.md) for the
 design.
 

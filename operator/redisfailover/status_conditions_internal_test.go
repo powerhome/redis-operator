@@ -2,6 +2,7 @@ package redisfailover
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,15 +13,36 @@ import (
 	"github.com/spotahome/redis-operator/log"
 	"github.com/spotahome/redis-operator/metrics"
 	mRFService "github.com/spotahome/redis-operator/mocks/operator/redisfailover/service"
+	"github.com/spotahome/redis-operator/service/redis"
 )
 
 func statusHandler(running bool) (*RedisFailoverHandler, *mRFService.RedisFailoverClient) {
+	return statusHandlerWith(Config{}, running)
+}
+
+func statusHandlerWith(config Config, running bool) (*RedisFailoverHandler, *mRFService.RedisFailoverClient) {
 	client := &mRFService.RedisFailoverClient{}
 	client.On("UpdateStatus", mock.Anything).Return(&redisfailoverv1.RedisFailover{}, nil)
 	checker := &mRFService.RedisFailoverCheck{}
 	checker.On("IsClusterRunning", mock.Anything).Return(running)
-	return NewRedisFailoverHandler(Config{}, client, checker, nil, nil, metrics.Dummy, log.Dummy), client
+	return NewRedisFailoverHandler(config, client, checker, nil, nil, metrics.Dummy, log.Dummy), client
 }
+
+// recordingLogger keeps the lines logged at Info and Warn.
+type recordingLogger struct {
+	log.DummyLogger
+	info, warn []string
+}
+
+func (l *recordingLogger) Infof(format string, args ...interface{}) {
+	l.info = append(l.info, fmt.Sprintf(format, args...))
+}
+
+func (l *recordingLogger) Warningf(format string, args ...interface{}) {
+	l.warn = append(l.warn, fmt.Sprintf(format, args...))
+}
+
+func (l *recordingLogger) WithField(string, interface{}) log.Logger { return l }
 
 func failoverAtGeneration(generation int64) *redisfailoverv1.RedisFailover {
 	return &redisfailoverv1.RedisFailover{
@@ -155,6 +177,27 @@ func TestReportRunningRewritesAStatusAfterARollback(t *testing.T) {
 	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 }
 
+// v5.3.0 writes each condition without a reason. After a rollback and an
+// upgrade back, under a CRD that keeps reasons, the first pass that finds
+// every pod Running fills them in.
+func TestReportRunningFillsInTheReasonsAfterARollback(t *testing.T) {
+	assert := assert.New(t)
+	handler, client := statusHandlerWith(Config{ConditionsKeepReason: true}, true)
+	rf := failoverAtGeneration(74)
+	rf.Status.ObservedGeneration = 74
+	rf.Status.Conditions = []redisfailoverv1.Condition{
+		{Type: redisfailoverv1.ConditionReady, Status: redisfailoverv1.ConditionTrue, Message: "All pods are Running"},
+		{Type: redisfailoverv1.ConditionMasterKnown, Status: redisfailoverv1.ConditionTrue, Message: "The operator found the master"},
+	}
+
+	assert.NoError(handler.reportRunning(rf))
+	assert.NoError(handler.reportRunning(rf))
+
+	assert.Equal(redisfailoverv1.ReasonRunning, rf.Status.Condition(redisfailoverv1.ConditionReady).Reason)
+	assert.Equal(redisfailoverv1.ReasonFound, rf.Status.Condition(redisfailoverv1.ConditionMasterKnown).Reason)
+	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
+}
+
 // Under the v5.3.0 CRD the API server drops each reason and
 // transition time, so a status read back holds only types, statuses and
 // messages. That alone must not cause a write on each pass.
@@ -197,6 +240,85 @@ func TestReportRunningClearsAMasterUnknownHold(t *testing.T) {
 	assert.Equal(t, redisfailoverv1.ConditionTrue, rf.Status.Condition(redisfailoverv1.ConditionMasterKnown).Status)
 }
 
+func TestSetConditionsLogsEachChangeOnce(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(&redisfailoverv1.RedisFailover{}, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+	rf := failoverAtGeneration(1)
+	unknown := redisfailoverv1.Condition{
+		Type:    redisfailoverv1.ConditionMasterKnown,
+		Status:  redisfailoverv1.ConditionFalse,
+		Reason:  redisfailoverv1.ReasonNodeNotInspected,
+		Message: "rfr-status-0 did not answer",
+	}
+
+	assert.NoError(handler.setConditions(rf, unknown))
+	assert.NoError(handler.setConditions(rf, unknown))
+	assert.NoError(handler.setConditions(rf, masterKnown(rf, 1)))
+	assert.NoError(handler.setConditions(rf, masterKnown(rf, 1)))
+
+	assert.Equal([]string{"MasterKnown is False (NodeNotInspected): rfr-status-0 did not answer"}, logger.warn)
+	assert.Equal([]string{"MasterKnown is True (Found): The operator found the master"}, logger.info)
+	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
+}
+
+// A pass that starts from an older copy of the RedisFailover loses its write
+// to a conflict. The change it saw was already written and logged, so it logs
+// nothing.
+func TestSetConditionsLogsNothingWhenTheWriteFails(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(nil, errors.New("the object has been modified"))
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+	rf := failoverAtGeneration(1)
+
+	assert.Error(handler.setConditions(rf, masterKnown(rf, 1)))
+
+	assert.Empty(logger.info)
+	assert.Empty(logger.warn)
+}
+
+// A new generation moves the observed generation of a condition, but the
+// answer is the same, so nothing is logged.
+func TestSetConditionsLogsNoNewGeneration(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(&redisfailoverv1.RedisFailover{}, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+	rf := failoverAtGeneration(1)
+
+	assert.NoError(handler.setConditions(rf, masterKnown(rf, 1)))
+	assert.NoError(handler.setConditions(rf, masterKnown(rf, 2)))
+
+	assert.Equal(int64(2), rf.Status.Condition(redisfailoverv1.ConditionMasterKnown).ObservedGeneration)
+	assert.Len(logger.info, 1)
+	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
+}
+
+// A reason that changes under the same status and message is a change only
+// when the CRD keeps the reason.
+func TestSetConditionsComparesTheReasonOnlyWhenTheCRDKeepsIt(t *testing.T) {
+	for _, keeps := range []bool{true, false} {
+		handler, client := statusHandlerWith(Config{ConditionsKeepReason: keeps}, true)
+		rf := failoverAtGeneration(1)
+		rf.Status.Conditions = []redisfailoverv1.Condition{
+			{Type: redisfailoverv1.ConditionMasterKnown, Status: redisfailoverv1.ConditionTrue, Message: "The operator found the master"},
+		}
+
+		assert.NoError(t, handler.setConditions(rf, masterKnown(rf, 1)))
+
+		writes := 0
+		if keeps {
+			writes = 1
+		}
+		client.AssertNumberOfCalls(t, "UpdateStatus", writes)
+	}
+}
+
 func TestReportRunningReturnsAFailedWrite(t *testing.T) {
 	client := &mRFService.RedisFailoverClient{}
 	client.On("UpdateStatus", mock.Anything).Return(nil, errors.New("refused"))
@@ -205,4 +327,13 @@ func TestReportRunningReturnsAFailedWrite(t *testing.T) {
 	handler := NewRedisFailoverHandler(Config{}, client, checker, nil, nil, metrics.Dummy, log.Dummy)
 
 	assert.Error(t, handler.reportRunning(failoverAtGeneration(1)))
+}
+
+// In bootstrap mode every pod is a replica, so the pod that waits can be the
+// replica that cannot sync.
+func TestSyncHoldNamesAPodThatWaitsOnItselfOnce(t *testing.T) {
+	c := syncHold("rfr-boot-0", "rfr-boot-0", redis.ReplicaSync{MasterHost: "rfrm-redis", SyncAttempts: 31})
+
+	assert.Equal(t, redisfailoverv1.ReasonStalled, c.Reason)
+	assert.Equal(t, "Holding rfr-boot-0: it cannot finish its sync with rfrm-redis. Its link is down after three or more sync attempts", c.Message)
 }

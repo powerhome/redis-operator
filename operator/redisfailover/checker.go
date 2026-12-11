@@ -3,9 +3,9 @@ package redisfailover
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/metrics"
@@ -24,37 +24,101 @@ func hasReplicaToSpare(live int) bool {
 // replicas before the master, and reports whether the one it replaced was the
 // master. A replica the gate refuses does not hold the master back, as recorded
 // in docs/cir/CIR-008-hold-the-master-until-a-failover-could-succeed.md.
+//
+// It records what it did, or why it held, in RedisUpdated. A failed write of
+// that condition does not fail the pass, because the next pass writes it.
 func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailover) (masterReplaced bool, err error) {
-	redises, err := r.rfChecker.GetRedisesIPs(rf)
+	update, masterReplaced, err := r.updateRedisesPods(rf)
 	if err != nil {
 		return false, err
 	}
-
-	masterIP := ""
-	if !rf.Bootstrapping() {
-		masterIP, _ = r.rfChecker.GetMasterIP(rf)
+	update.Type = redisfailoverv1.ConditionRedisUpdated
+	update.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
+	if err := r.setConditions(rf, update); err != nil {
+		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
+			Errorf("Error attempting to update RedisFailover Status: %s", err)
 	}
-	// No perform updates when nodes are syncing, still not connected, etc.
-	for _, rip := range redises {
-		if rip != masterIP {
-			ready, err := r.rfChecker.CheckRedisSlavesReady(rip, rf)
-			if err != nil {
-				return false, err
-			}
-			if !ready {
-				return false, nil
-			}
-		}
-	}
+	return masterReplaced, nil
+}
 
+func (r *RedisFailoverHandler) updateRedisesPods(rf *redisfailoverv1.RedisFailover) (redisfailoverv1.Condition, bool, error) {
 	ssUR, err := r.rfChecker.GetStatefulSetUpdateRevision(rf)
 	if err != nil {
-		return false, err
+		return redisfailoverv1.Condition{}, false, err
 	}
 
 	redisesPods, err := r.rfChecker.GetRedisesSlavesPods(rf)
 	if err != nil {
-		return false, err
+		return redisfailoverv1.Condition{}, false, err
+	}
+
+	// A pod waiting on its filesystem needs replacing, the same as one running
+	// an old pod template. Either way, one pod at a time.
+	waitingOnResize, err := r.rfChecker.GetRedisesPodsWaitingOnFilesystemResize(rf)
+	if err != nil {
+		return redisfailoverv1.Condition{}, false, err
+	}
+	needsReplacing := func(pod string) (bool, error) {
+		revision, err := r.rfChecker.GetPodRevisionHash(pod, rf)
+		if err != nil {
+			return false, err
+		}
+		return revision != ssUR || waitingOnResize[pod], nil
+	}
+
+	var stale []string
+	for _, pod := range redisesPods {
+		replace, err := needsReplacing(pod)
+		if err != nil {
+			return redisfailoverv1.Condition{}, false, err
+		}
+		if replace {
+			stale = append(stale, pod)
+		}
+	}
+
+	master, masterStale := "", false
+	if !rf.Bootstrapping() {
+		if master, err = r.rfChecker.GetRedisesMasterPod(rf); err != nil {
+			return redisfailoverv1.Condition{}, false, err
+		}
+		if masterStale, err = needsReplacing(master); err != nil {
+			return redisfailoverv1.Condition{}, false, err
+		}
+	}
+
+	// A replica out of sync holds nothing when no pod needs replacing. It is
+	// a sync after a restart, not a held update.
+	if len(stale) == 0 && !masterStale {
+		return redisUpdated(redisfailoverv1.ConditionTrue, redisfailoverv1.ReasonComplete, "Every Redis pod runs the current pod template"), false, nil
+	}
+	next := master
+	if len(stale) > 0 {
+		next = stale[0]
+	}
+
+	redises, err := r.rfChecker.GetRedisesAddresses(rf)
+	if err != nil {
+		return redisfailoverv1.Condition{}, false, err
+	}
+	masterIP := ""
+	if !rf.Bootstrapping() {
+		masterIP, _ = r.rfChecker.GetMasterIP(rf)
+	}
+	// No replacement while a replica syncs, or is still not connected. The
+	// pods are read in name order, so the report names the same replica on
+	// each pass.
+	for _, pod := range slices.Sorted(maps.Keys(redises)) {
+		if redises[pod] == masterIP {
+			continue
+		}
+		sync, err := r.rfChecker.CheckRedisReplicaSync(redises[pod], rf)
+		if err != nil {
+			return redisfailoverv1.Condition{}, false, err
+		}
+		if !sync.Ready {
+			return syncHold(next, pod, sync), false, nil
+		}
 	}
 
 	// Taking any Redis away asks something of the Sentinels. Replacing the master
@@ -76,77 +140,88 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 		// syncs is accepted, because nothing about this shape avoids it.
 		return r.rfChecker.CheckSentinelsCanFailover(rf, "")
 	}
+	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
 
-	// A pod waiting on its filesystem needs replacing, the same as one running
-	// an old pod template. Either way, one pod at a time.
-	waitingOnResize, err := r.rfChecker.GetRedisesPodsWaitingOnFilesystemResize(rf)
-	if err != nil {
-		return false, err
+	// The first refusal is the one reported. It names the pod that would go
+	// next, and RedisUpdated holds one reason.
+	refused := ""
+	for _, pod := range stale {
+		// On to the next stale pod rather than out of the pass. The pod a
+		// Sentinel will not promote is the pod most in need of replacing, and
+		// it is the one whose exclusion leaves the others uncounted: stopping
+		// at the first refusal lets that pod's refusal stand in for every
+		// stale pod behind it, and nothing replaces any of them again.
+		if err := failoverPossible(pod); err != nil {
+			logger.Debugf("Waiting to replace %s: %s", pod, err.Error())
+			if refused == "" {
+				refused = fmt.Sprintf("Holding %s: %s", pod, err.Error())
+			}
+			continue
+		}
+		//Delete pod and wait next round to check if the new one is synced
+		if err := r.rfHealer.DeletePod(pod, rf); err != nil {
+			return redisfailoverv1.Condition{}, false, err
+		}
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonInProgress, fmt.Sprintf("Replacing %s", pod)), false, nil
 	}
 
-	// Update stale pods with slave role
-	for _, pod := range redisesPods {
-		revision, err := r.rfChecker.GetPodRevisionHash(pod, rf)
-		if err != nil {
-			return false, err
-		}
-		if revision != ssUR || waitingOnResize[pod] {
-			// On to the next stale pod rather than out of the pass. The pod a
-			// Sentinel will not promote is the pod most in need of replacing, and
-			// it is the one whose exclusion leaves the others uncounted: stopping
-			// at the first refusal lets that pod's refusal stand in for every
-			// stale pod behind it, and nothing replaces any of them again.
-			if err := failoverPossible(pod); err != nil {
-				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace %s: %s", pod, err.Error())
-				continue
+	if masterStale {
+		// Deleting the master is a failover, and only the Sentinels can carry
+		// one out. A replica that reports itself synced is not enough: it has
+		// been synced for as long as it takes to answer, which for an empty
+		// dataset is no time at all, and the Sentinels may not have read the
+		// master's replica list since it changed.
+		//
+		// A failover that has nothing to promote does not resolve later. The
+		// replica keeps the address of a pod that is gone, the replacement
+		// keeps localhost, and neither the Sentinels nor the operator will act
+		// again. Holding the master back leaves it serving, which is visible
+		// and recoverable.
+		// A master is not among its own replicas, so it names no pod. See
+		// docs/cir/CIR-008-hold-the-master-until-a-failover-could-succeed.md.
+		if err := failoverPossible(""); err != nil {
+			logger.Debugf("Waiting to replace the master %s: %s", master, err.Error())
+			if refused == "" {
+				refused = fmt.Sprintf("Holding the master %s: %s", master, err.Error())
 			}
-			//Delete pod and wait next round to check if the new one is synced
-			err = r.rfHealer.DeletePod(pod, rf)
-			if err != nil {
-				return false, err
-			}
-			return false, nil
+			return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonWaitingForSentinels, refused), false, nil
 		}
+		if err := r.rfHealer.DeletePod(master, rf); err != nil {
+			return redisfailoverv1.Condition{}, false, err
+		}
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonInProgress, fmt.Sprintf("Replacing the master %s", master)), true, nil
 	}
 
-	if !rf.Bootstrapping() {
-		// Update stale pod with role master
-		master, err := r.rfChecker.GetRedisesMasterPod(rf)
-		if err != nil {
-			return false, err
-		}
+	return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonWaitingForSentinels, refused), false, nil
+}
 
-		masterRevision, err := r.rfChecker.GetPodRevisionHash(master, rf)
-		if err != nil {
-			return false, err
-		}
-		if masterRevision != ssUR || waitingOnResize[master] {
-			// Deleting the master is a failover, and only the Sentinels can carry
-			// one out. A replica that reports itself synced is not enough: it has
-			// been synced for as long as it takes to answer, which for an empty
-			// dataset is no time at all, and the Sentinels may not have read the
-			// master's replica list since it changed.
-			//
-			// A failover that has nothing to promote does not resolve later. The
-			// replica keeps the address of a pod that is gone, the replacement
-			// keeps localhost, and neither the Sentinels nor the operator will act
-			// again. Holding the master back leaves it serving, which is visible
-			// and recoverable.
-			// A master is not among its own replicas, so it names no pod. See
-			// docs/cir/CIR-008-hold-the-master-until-a-failover-could-succeed.md.
-			if err := failoverPossible(""); err != nil {
-				r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).Warningf("Waiting to replace the master %s: %s", master, err.Error())
-				return false, nil
-			}
-			err = r.rfHealer.DeletePod(master, rf)
-			if err != nil {
-				return false, err
-			}
-			return true, nil
-		}
+func redisUpdated(status redisfailoverv1.ConditionStatus, reason, message string) redisfailoverv1.Condition {
+	return redisfailoverv1.Condition{Status: status, Reason: reason, Message: message}
+}
+
+// syncHold says why a replica that is not in sync holds the next replacement.
+// The message holds only facts that stay the same from pass to pass, so the
+// status is written when the hold changes and not on each pass.
+func syncHold(next, replica string, sync redis.ReplicaSync) redisfailoverv1.Condition {
+	// In bootstrap mode every pod is a replica, so the pod that waits can be
+	// the replica it waits on.
+	if replica == next {
+		replica = "it"
 	}
-
-	return false, nil
+	switch {
+	case sync.MasterHost == redis.NoMasterYet:
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonSyncing,
+			fmt.Sprintf("Holding %s until %s is told which Redis is its master", next, replica))
+	case sync.Stalled():
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonStalled,
+			fmt.Sprintf("Holding %s: %s cannot finish its sync with %s. Its link is down after three or more sync attempts", next, replica, sync.MasterHost))
+	case !sync.StallKnown():
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonSyncing,
+			fmt.Sprintf("Holding %s until %s is in sync with %s. This Redis version does not report a stalled sync", next, replica, sync.MasterHost))
+	default:
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonSyncing,
+			fmt.Sprintf("Holding %s until %s is in sync with %s", next, replica, sync.MasterHost))
+	}
 }
 
 // applyCredentialChange restarts the Redis pods that are not yet running the
@@ -211,21 +286,21 @@ func (r *RedisFailoverHandler) applyCredentialChange(rf *redisfailoverv1.RedisFa
 // Only written when the state changes, since the condition would otherwise be
 // rewritten on every pass for as long as it lasts. The cause can read
 // differently from one pass to the next, so a hold already reported is left
-// as it is. Handle sets it True again at the end of a pass that gets that far.
+// as it is. checkAndHeal sets it True again in the first pass that inspects
+// every node.
 func (r *RedisFailoverHandler) reportMasterUnknown(rf *redisfailoverv1.RedisFailover, cause error) {
 	if c := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown); c != nil && c.Status == redisfailoverv1.ConditionFalse {
 		return
 	}
 
-	rf.Status.SetCondition(redisfailoverv1.Condition{
+	err := r.setConditions(rf, redisfailoverv1.Condition{
 		Type:               redisfailoverv1.ConditionMasterKnown,
 		Status:             redisfailoverv1.ConditionFalse,
 		ObservedGeneration: rf.GetObjectMeta().GetGeneration(),
 		Reason:             redisfailoverv1.ReasonNodeNotInspected,
 		Message:            fmt.Sprintf("Not choosing a master: a Redis node could not be inspected, so one of them may still be the master: %s", cause),
-	}, metav1.Now())
-
-	if err := r.writeStatus(rf); err != nil {
+	})
+	if err != nil {
 		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
 			Errorf("Error attempting to update RedisFailover Status: %s", err)
 	}
@@ -370,6 +445,13 @@ func (r *RedisFailoverHandler) checkAndHeal(rf *redisfailoverv1.RedisFailover) e
 
 	case 1:
 		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.NUMBER_OF_MASTERS, metrics.NOT_APPLICABLE, nil)
+		// Here, not at the end of the pass, because a pass can stop later for
+		// other reasons, and a node that answers again ends the hold that
+		// reportMasterUnknown recorded.
+		if err := r.reportMasterKnown(rf); err != nil {
+			r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
+				Errorf("Error attempting to update RedisFailover Status: %s", err)
+		}
 	default:
 		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.NUMBER_OF_MASTERS, metrics.NOT_APPLICABLE, errors.New("multiple masters detected"))
 		return errors.New("more than one master, fix manually")
@@ -458,37 +540,54 @@ func (r *RedisFailoverHandler) checkAndHeal(rf *redisfailoverv1.RedisFailover) e
 //
 // One per pass, so a failover never loses two at once, and only while enough of
 // the others still agree on the master for a failover to carry.
+//
+// It records what it did, or why it held, in SentinelUpdated. A failed write
+// of that condition does not fail the pass, because the next pass writes it.
 func (r *RedisFailoverHandler) UpdateSentinelPods(rf *redisfailoverv1.RedisFailover) error {
+	update, err := r.updateSentinelPods(rf)
+	if err != nil {
+		return err
+	}
+	update.Type = redisfailoverv1.ConditionSentinelUpdated
+	update.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
+	if err := r.setConditions(rf, update); err != nil {
+		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
+			Errorf("Error attempting to update RedisFailover Status: %s", err)
+	}
+	return nil
+}
+
+func (r *RedisFailoverHandler) updateSentinelPods(rf *redisfailoverv1.RedisFailover) (redisfailoverv1.Condition, error) {
 	if !rf.SentinelsAllowed() {
-		return nil
+		// Written, so that an empty column means only that the operator has
+		// not answered yet.
+		return sentinelUpdated(redisfailoverv1.ConditionTrue, redisfailoverv1.ReasonDisabled, "Bootstrap mode runs no Sentinels"), nil
 	}
 
 	stale, err := r.staleSentinelPod(rf)
 	if err != nil {
-		return err
+		return redisfailoverv1.Condition{}, err
 	}
 	if stale == "" {
-		return nil
+		return sentinelUpdated(redisfailoverv1.ConditionTrue, redisfailoverv1.ReasonComplete, "Every Sentinel pod runs the current pod template"), nil
 	}
 
-	hold := func(reason string) {
-		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
-			Warningf("Waiting to replace sentinel %s: %s", stale, reason)
-	}
+	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
 
 	master, masterPort, err := r.expectedMaster(rf)
 	if err != nil {
 		// A failover between masters has nothing to compare the Sentinels
 		// against, which is ordinary and is not a pass to take one away in.
-		hold(err.Error())
-		return nil
+		logger.Debugf("Waiting to replace sentinel %s: %s", stale, err.Error())
+		return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonNoAgreedMaster,
+			fmt.Sprintf("Holding %s: the operator cannot find the master to compare the Sentinels with: %s", stale, err.Error())), nil
 	}
 
 	reporting, err := r.sentinelsReportingMaster(rf, master, masterPort)
 	if err != nil {
 		// Reading the Sentinels failed, which is not the same as the Sentinels
 		// disagreeing. Reported, so the pass does not read as a healthy one.
-		return err
+		return redisfailoverv1.Condition{}, err
 	}
 
 	losing := int32(0)
@@ -497,11 +596,19 @@ func (r *RedisFailoverHandler) UpdateSentinelPods(rf *redisfailoverv1.RedisFailo
 	}
 
 	if err := r.rfChecker.CheckSentinelsCanSpareOne(rf, int32(len(reporting)), losing); err != nil {
-		hold(err.Error())
-		return nil
+		logger.Debugf("Waiting to replace sentinel %s: %s", stale, err.Error())
+		return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonCannotSpareOne,
+			fmt.Sprintf("Holding %s: %s", stale, err.Error())), nil
 	}
 
-	return r.rfHealer.DeletePod(stale, rf)
+	if err := r.rfHealer.DeletePod(stale, rf); err != nil {
+		return redisfailoverv1.Condition{}, err
+	}
+	return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonInProgress, fmt.Sprintf("Replacing %s", stale)), nil
+}
+
+func sentinelUpdated(status redisfailoverv1.ConditionStatus, reason, message string) redisfailoverv1.Condition {
+	return redisfailoverv1.Condition{Status: status, Reason: reason, Message: message}
 }
 
 // staleSentinelPod names the first Sentinel pod running something other than
