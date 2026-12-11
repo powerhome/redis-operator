@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/log"
 	"github.com/spotahome/redis-operator/metrics"
 	mRFService "github.com/spotahome/redis-operator/mocks/operator/redisfailover/service"
@@ -38,9 +39,10 @@ func TestAStaleSentinelIsReplacedWhenTheRestCanAgreeAFailover(t *testing.T) {
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", stale, rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
+	assert.Equal(redisfailoverv1.ReasonInProgress, sentinelUpdatedReason(rf))
 
 	mrfc.AssertExpectations(t)
 	mrfh.AssertExpectations(t)
@@ -73,9 +75,10 @@ func TestAStaleSentinelIsHeldBackWhenTheRestCannot(t *testing.T) {
 
 	mrfh := &mRFService.RedisFailoverHeal{}
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
+	assert.Equal(redisfailoverv1.ReasonCannotSpareOne, sentinelUpdatedReason(rf))
 
 	mrfh.AssertNotCalled(t, "DeletePod", stale, rf)
 	mrfc.AssertExpectations(t)
@@ -98,9 +101,10 @@ func TestNoSentinelIsReplacedWhenEveryRevisionMatches(t *testing.T) {
 
 	mrfh := &mRFService.RedisFailoverHeal{}
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
+	assert.Equal(redisfailoverv1.ReasonComplete, sentinelUpdatedReason(rf))
 
 	mrfc.AssertNotCalled(t, "CheckSentinelsCanSpareOne", rf, int32(3), int32(1))
 	mrfc.AssertNotCalled(t, "GetSentinelsIPs", rf)
@@ -139,7 +143,7 @@ func TestAStaleSentinelIsStillReplacedWhileTheCountDisagreesWithTheSpec(t *testi
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", stale, rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.CheckAndHeal(rf))
 
@@ -173,7 +177,7 @@ func TestABootstrappingFailoverCountsAgainstItsExternalNode(t *testing.T) {
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", stale, rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
 
@@ -201,9 +205,10 @@ func TestNoMasterToCompareAgainstHoldsTheStalePod(t *testing.T) {
 
 	mrfh := &mRFService.RedisFailoverHeal{}
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
+	assert.Equal(redisfailoverv1.ReasonNoAgreedMaster, sentinelUpdatedReason(rf))
 
 	mrfh.AssertNotCalled(t, "DeletePod", stale, rf)
 	mrfc.AssertNotCalled(t, "CheckSentinelsCanSpareOne", rf, int32(0), int32(0))
@@ -227,7 +232,7 @@ func TestAFailedSentinelReadIsReported(t *testing.T) {
 
 	mrfh := &mRFService.RedisFailoverHeal{}
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.EqualError(handler.UpdateSentinelPods(rf), "connection refused")
 
@@ -258,7 +263,7 @@ func TestAStaleSentinelThatIsAlreadyDownIsStillReplaced(t *testing.T) {
 	mrfh := &mRFService.RedisFailoverHeal{}
 	mrfh.On("DeletePod", stale, rf).Once().Return(nil)
 
-	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), &mRFService.RedisFailoverClient{}, mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
 
@@ -276,7 +281,7 @@ func TestAFailedHealStillReachesTheReplacement(t *testing.T) {
 	rf.Spec.Sentinel.Replicas = 3
 	unreachable := errors.New("dial tcp 10.0.0.1:6380: connect: connection refused")
 
-	mrfs := &mRFService.RedisFailoverClient{}
+	mrfs := statusWritingClient()
 	mrfs.On("UpdateStatus", rf).Maybe().Return(rf, nil)
 
 	mrfc := &mRFService.RedisFailoverCheck{}
@@ -293,4 +298,27 @@ func TestAFailedHealStillReachesTheReplacement(t *testing.T) {
 	assert.Error(handler.CheckAndHeal(rf))
 	mrfc.AssertCalled(t, "GetSentinelSetUpdateRevision", rf)
 	mrfc.AssertCalled(t, "GetSentinelsPods", rf)
+}
+
+// Bootstrap mode runs no Sentinels unless allowSentinels is set. The
+// condition says so, so an empty column means only that the operator has not
+// answered yet.
+func TestSentinelUpdatedSaysWhenNoSentinelsRun(t *testing.T) {
+	rf := generateRF(false, true)
+	rf.Spec.BootstrapNode.AllowSentinels = false
+	mrfc := &mRFService.RedisFailoverCheck{}
+
+	handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, &mRFService.RedisFailoverHeal{}, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+	assert.NoError(t, handler.UpdateSentinelPods(rf))
+
+	assert.Equal(t, redisfailoverv1.ReasonDisabled, sentinelUpdatedReason(rf))
+	assert.Equal(t, redisfailoverv1.ConditionTrue, rf.Status.Condition(redisfailoverv1.ConditionSentinelUpdated).Status)
+	mrfc.AssertNotCalled(t, "GetSentinelsPods", rf)
+}
+
+func sentinelUpdatedReason(rf *redisfailoverv1.RedisFailover) string {
+	if c := rf.Status.Condition(redisfailoverv1.ConditionSentinelUpdated); c != nil {
+		return c.Reason
+	}
+	return ""
 }

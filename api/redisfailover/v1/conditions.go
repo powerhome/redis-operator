@@ -23,15 +23,19 @@ const (
 	// template. While it is False, the reason says why the operator holds the
 	// next replacement, and the message names the pods.
 	ConditionRedisUpdated ConditionType = "RedisUpdated"
+	// ConditionSentinelUpdated is True when every Sentinel pod runs the current
+	// pod template, or when the RedisFailover runs no Sentinels.
+	ConditionSentinelUpdated ConditionType = "SentinelUpdated"
 )
 
 // The types the operator writes. An entry of any other type, such as the
 // Pending and MasterUnknown entries that v5.3.0 and earlier releases write, is
 // dropped on the next write.
 var conditionTypes = map[ConditionType]bool{
-	ConditionReady:        true,
-	ConditionMasterKnown:  true,
-	ConditionRedisUpdated: true,
+	ConditionReady:           true,
+	ConditionMasterKnown:     true,
+	ConditionRedisUpdated:    true,
+	ConditionSentinelUpdated: true,
 }
 
 type ConditionStatus string
@@ -55,6 +59,9 @@ const (
 	ReasonSyncing             = "Syncing"
 	ReasonStalled             = "Stalled"
 	ReasonWaitingForSentinels = "WaitingForSentinels"
+	ReasonDisabled            = "Disabled"
+	ReasonNoAgreedMaster      = "NoAgreedMaster"
+	ReasonCannotSpareOne      = "CannotSpareOne"
 )
 
 // Condition has the fields of metav1.Condition, with none of them required.

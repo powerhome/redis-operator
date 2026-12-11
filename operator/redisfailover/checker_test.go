@@ -647,7 +647,9 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 		mrfc.On("IsRedisRunning", rf).Once().Return(true)
 		mrfc.On("IsSentinelRunning", rf).Once().Return(true)
 		mrfc.On("GetNumberMasters", rf).Once().Return(0, unreachable)
-		mrfs.On("UpdateStatus", rf).Once().Return(rf, nil)
+		// Once for MasterKnown, and once for SentinelUpdated, which the pass
+		// answers after the hold.
+		mrfs.On("UpdateStatus", rf).Twice().Return(rf, nil)
 		mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
 		mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
 
@@ -674,6 +676,13 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 			Status:  redisfailoverv1.ConditionFalse,
 			Reason:  redisfailoverv1.ReasonNodeNotInspected,
 			Message: "already reported",
+		}, metav1.Now())
+		// Answered already, so the Sentinel step writes nothing either.
+		rf.Status.SetCondition(redisfailoverv1.Condition{
+			Type:    redisfailoverv1.ConditionSentinelUpdated,
+			Status:  redisfailoverv1.ConditionTrue,
+			Reason:  redisfailoverv1.ReasonComplete,
+			Message: "Every Sentinel pod runs the current pod template",
 		}, metav1.Now())
 
 		mrfs := &mRFService.RedisFailoverClient{}
@@ -745,7 +754,7 @@ func TestUpdate(t *testing.T) {
 		reason string
 	}{
 		{
-			name: "all ok, no change needed",
+			name:     "all ok, no change needed",
 			replaced: "",
 			reason:   "Complete",
 			pods: []podStatus{
@@ -801,7 +810,7 @@ func TestUpdate(t *testing.T) {
 		},
 		{
 			// A replica that syncs holds nothing when no pod needs replacing.
-			name: "syncing",
+			name:     "syncing",
 			replaced: "",
 			reason:   "Complete",
 			pods: []podStatus{
@@ -856,7 +865,7 @@ func TestUpdate(t *testing.T) {
 			bootstrapping: false,
 		},
 		{
-			name: "pod version incorrect",
+			name:     "pod version incorrect",
 			replaced: "slave1",
 			reason:   "InProgress",
 			pods: []podStatus{
@@ -911,7 +920,7 @@ func TestUpdate(t *testing.T) {
 			bootstrapping: false,
 		},
 		{
-			name: "master version incorrect",
+			name:     "master version incorrect",
 			replaced: "master",
 			reason:   "InProgress",
 			pods: []podStatus{
@@ -966,7 +975,7 @@ func TestUpdate(t *testing.T) {
 			bootstrapping: false,
 		},
 		{
-			name: "master held back while no sentinel could promote a replica",
+			name:     "master held back while no sentinel could promote a replica",
 			replaced: "",
 			reason:   "WaitingForSentinels",
 			pods: []podStatus{
@@ -1022,7 +1031,7 @@ func TestUpdate(t *testing.T) {
 			noFailoverCandidate: true,
 		},
 		{
-			name: "all ok, no change needed when in bootstrap mode",
+			name:     "all ok, no change needed when in bootstrap mode",
 			replaced: "",
 			reason:   "Complete",
 			pods: []podStatus{
@@ -1077,7 +1086,7 @@ func TestUpdate(t *testing.T) {
 			bootstrapping: true,
 		},
 		{
-			name: "syncing when in bootstrap mode",
+			name:     "syncing when in bootstrap mode",
 			replaced: "",
 			reason:   "Complete",
 			pods: []podStatus{
@@ -1132,7 +1141,7 @@ func TestUpdate(t *testing.T) {
 			bootstrapping: true,
 		},
 		{
-			name: "pod version incorrect when in bootstrap mode",
+			name:     "pod version incorrect when in bootstrap mode",
 			replaced: "slave1",
 			reason:   "InProgress",
 			pods: []podStatus{
@@ -1187,7 +1196,7 @@ func TestUpdate(t *testing.T) {
 			bootstrapping: true,
 		},
 		{
-			name: "when no master exists",
+			name:     "when no master exists",
 			replaced: "",
 			reason:   "",
 			pods: []podStatus{

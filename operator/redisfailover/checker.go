@@ -540,37 +540,54 @@ func (r *RedisFailoverHandler) checkAndHeal(rf *redisfailoverv1.RedisFailover) e
 //
 // One per pass, so a failover never loses two at once, and only while enough of
 // the others still agree on the master for a failover to carry.
+//
+// It records what it did, or why it held, in SentinelUpdated. A failed write
+// of that condition does not fail the pass, because the next pass writes it.
 func (r *RedisFailoverHandler) UpdateSentinelPods(rf *redisfailoverv1.RedisFailover) error {
+	update, err := r.updateSentinelPods(rf)
+	if err != nil {
+		return err
+	}
+	update.Type = redisfailoverv1.ConditionSentinelUpdated
+	update.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
+	if err := r.setConditions(rf, update); err != nil {
+		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
+			Errorf("Error attempting to update RedisFailover Status: %s", err)
+	}
+	return nil
+}
+
+func (r *RedisFailoverHandler) updateSentinelPods(rf *redisfailoverv1.RedisFailover) (redisfailoverv1.Condition, error) {
 	if !rf.SentinelsAllowed() {
-		return nil
+		// Written, so that an empty column means only that the operator has
+		// not answered yet.
+		return sentinelUpdated(redisfailoverv1.ConditionTrue, redisfailoverv1.ReasonDisabled, "Bootstrap mode runs no Sentinels"), nil
 	}
 
 	stale, err := r.staleSentinelPod(rf)
 	if err != nil {
-		return err
+		return redisfailoverv1.Condition{}, err
 	}
 	if stale == "" {
-		return nil
+		return sentinelUpdated(redisfailoverv1.ConditionTrue, redisfailoverv1.ReasonComplete, "Every Sentinel pod runs the current pod template"), nil
 	}
 
-	hold := func(reason string) {
-		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
-			Warningf("Waiting to replace sentinel %s: %s", stale, reason)
-	}
+	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
 
 	master, masterPort, err := r.expectedMaster(rf)
 	if err != nil {
 		// A failover between masters has nothing to compare the Sentinels
 		// against, which is ordinary and is not a pass to take one away in.
-		hold(err.Error())
-		return nil
+		logger.Debugf("Waiting to replace sentinel %s: %s", stale, err.Error())
+		return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonNoAgreedMaster,
+			fmt.Sprintf("Holding %s: the operator cannot find the master to compare the Sentinels with: %s", stale, err.Error())), nil
 	}
 
 	reporting, err := r.sentinelsReportingMaster(rf, master, masterPort)
 	if err != nil {
 		// Reading the Sentinels failed, which is not the same as the Sentinels
 		// disagreeing. Reported, so the pass does not read as a healthy one.
-		return err
+		return redisfailoverv1.Condition{}, err
 	}
 
 	losing := int32(0)
@@ -579,11 +596,19 @@ func (r *RedisFailoverHandler) UpdateSentinelPods(rf *redisfailoverv1.RedisFailo
 	}
 
 	if err := r.rfChecker.CheckSentinelsCanSpareOne(rf, int32(len(reporting)), losing); err != nil {
-		hold(err.Error())
-		return nil
+		logger.Debugf("Waiting to replace sentinel %s: %s", stale, err.Error())
+		return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonCannotSpareOne,
+			fmt.Sprintf("Holding %s: %s", stale, err.Error())), nil
 	}
 
-	return r.rfHealer.DeletePod(stale, rf)
+	if err := r.rfHealer.DeletePod(stale, rf); err != nil {
+		return redisfailoverv1.Condition{}, err
+	}
+	return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonInProgress, fmt.Sprintf("Replacing %s", stale)), nil
+}
+
+func sentinelUpdated(status redisfailoverv1.ConditionStatus, reason, message string) redisfailoverv1.Condition {
+	return redisfailoverv1.Condition{Status: status, Reason: reason, Message: message}
 }
 
 // staleSentinelPod names the first Sentinel pod running something other than
