@@ -151,10 +151,16 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 		Message:            "All pods are Running",
 	}
 	master := masterKnown(rf, generation)
-	if (r.reported(rf, ready) && r.reported(rf, master)) || !r.rfChecker.IsClusterRunning(rf) {
+	answers := func() []redisfailoverv1.Condition {
+		if r.reported(rf, ready) && r.reported(rf, master) {
+			return nil
+		}
+		return []redisfailoverv1.Condition{ready, master}
+	}
+	if len(answers()) == 0 || !r.rfChecker.IsClusterRunning(rf) {
 		return nil
 	}
-	return r.writeConditions(rf, true, ready, master)
+	return r.writeConditions(rf, true, answers)
 }
 
 // setConditions records each condition as the current answer to its
@@ -168,13 +174,19 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 // reports as failed, for example after a timeout, reaches the status through
 // the watch event, and its change is not logged.
 func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, conditions ...redisfailoverv1.Condition) error {
-	return r.writeConditions(rf, false, conditions...)
+	return r.writeConditions(rf, false, func() []redisfailoverv1.Condition { return conditions })
 }
 
-// writeConditions writes the conditions, and with observeGeneration also the
-// generation of rf as the observed generation. When the write loses a
-// conflict, it reads the RedisFailover from the API server and tries once
-// more against that status.
+// writeConditions writes the conditions that answers returns, and with
+// observeGeneration also the generation of rf as the observed generation.
+// answers reads the status of rf. A caller that writes only in some states
+// decides that in answers, so that a retry makes the decision again.
+//
+// When the write loses a conflict, it reads the RedisFailover from the API
+// server, and tries once more against that status. It does not try again when
+// the API server holds another generation. The spec of the pass is then older
+// than the API server's. The pass after the watch event that carries the new
+// spec writes the status.
 //
 // A conflict here usually means that rf is behind a write this operator made
 // itself. A pass that writes twice gets a watch event for its first write
@@ -185,33 +197,31 @@ func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, 
 // are lost. During a roll the next pass has a new answer, so the change is
 // never written. The retry compares against the status the API server holds,
 // so it does not undo the write that rf is missing.
-func (r *RedisFailoverHandler) writeConditions(rf *redisfailoverv1.RedisFailover, observeGeneration bool, conditions ...redisfailoverv1.Condition) error {
-	err := r.tryConditions(rf, observeGeneration, conditions)
-	if !apierrors.IsConflict(err) {
-		return err
+func (r *RedisFailoverHandler) writeConditions(rf *redisfailoverv1.RedisFailover, observeGeneration bool, answers func() []redisfailoverv1.Condition) error {
+	conflict := r.tryConditions(rf, observeGeneration, answers())
+	if !apierrors.IsConflict(conflict) {
+		return conflict
 	}
-	if err := r.refresh(rf); err != nil {
-		return err
-	}
-	return r.tryConditions(rf, observeGeneration, conditions)
-}
-
-// refresh puts the status and version that the API server holds for rf into
-// rf. The spec and generation stay as the pass found them, because the pass
-// acted on them.
-func (r *RedisFailoverHandler) refresh(rf *redisfailoverv1.RedisFailover) error {
 	latest, err := r.rfService.GetRedisFailover(rf.Namespace, rf.Name)
 	if err != nil {
 		return err
 	}
+	if latest.GetObjectMeta().GetGeneration() != rf.GetObjectMeta().GetGeneration() {
+		return conflict
+	}
+	// The spec is the one the pass acted on, so only the status and the
+	// version come from the API server.
 	rf.Status = latest.Status
 	rf.ResourceVersion = latest.ResourceVersion
-	return nil
+	return r.tryConditions(rf, observeGeneration, answers())
 }
 
 // tryConditions sets the conditions on a copy of the status of rf, and writes
 // it when anything changed.
 func (r *RedisFailoverHandler) tryConditions(rf *redisfailoverv1.RedisFailover, observeGeneration bool, conditions []redisfailoverv1.Condition) error {
+	if len(conditions) == 0 {
+		return nil
+	}
 	now := metav1.Now()
 	status := *rf.Status.DeepCopy()
 	if observeGeneration {

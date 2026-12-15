@@ -308,17 +308,23 @@ func (r *RedisFailoverHandler) applyCredentialChange(rf *redisfailoverv1.RedisFa
 // as it is. checkAndHeal sets it True again in the first pass that inspects
 // every node.
 func (r *RedisFailoverHandler) reportMasterUnknown(rf *redisfailoverv1.RedisFailover, cause error) {
-	if c := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown); c != nil && c.Status == redisfailoverv1.ConditionFalse {
-		return
-	}
-
-	err := r.setConditions(rf, redisfailoverv1.Condition{
+	hold := redisfailoverv1.Condition{
 		Type:               redisfailoverv1.ConditionMasterKnown,
 		Status:             redisfailoverv1.ConditionFalse,
 		ObservedGeneration: rf.GetObjectMeta().GetGeneration(),
 		Reason:             redisfailoverv1.ReasonNodeNotInspected,
 		Message:            fmt.Sprintf("Not choosing a master: a Redis node could not be inspected, so one of them may still be the master: %s", cause),
-	})
+	}
+	// A write that loses a conflict makes this decision again, against the
+	// status that the API server holds.
+	answers := func() []redisfailoverv1.Condition {
+		if c := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown); c != nil && c.Status == redisfailoverv1.ConditionFalse {
+			return nil
+		}
+		return []redisfailoverv1.Condition{hold}
+	}
+
+	err := r.writeConditions(rf, false, answers)
 	if err != nil {
 		r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
 			Errorf("Error attempting to update RedisFailover Status: %s", err)

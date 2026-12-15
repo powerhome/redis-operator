@@ -469,17 +469,77 @@ func TestAConditionWriteGivesUpAfterASecondConflict(t *testing.T) {
 	assert := assert.New(t)
 	logger := &recordingLogger{}
 	rf := failoverAtGeneration(1)
+	rf.ResourceVersion = "7"
+	latest := rf.DeepCopy()
+	latest.ResourceVersion = "8"
+	latest.Status.SetCondition(redisfailoverv1.Condition{
+		Type: redisfailoverv1.ConditionReady, Status: redisfailoverv1.ConditionTrue, ObservedGeneration: 1,
+		Reason: redisfailoverv1.ReasonRunning, Message: "All pods are Running",
+	}, metav1.Now())
+	var sent []*redisfailoverv1.RedisFailover
 	client := &mRFService.RedisFailoverClient{}
-	client.On("UpdateStatus", mock.Anything).Return(nil, conflictError())
-	client.On("GetRedisFailover", "testns", "status").Return(rf.DeepCopy(), nil)
+	client.On("UpdateStatus", mock.Anything).Run(func(args mock.Arguments) {
+		sent = append(sent, args.Get(0).(*redisfailoverv1.RedisFailover).DeepCopy())
+	}).Return(nil, conflictError())
+	client.On("GetRedisFailover", "testns", "status").Return(latest, nil)
 	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
 
 	assert.True(apierrors.IsConflict(handler.setConditions(rf, replacingTheMaster())))
 
+	require.Len(t, sent, 2)
+	assert.Equal("7", sent[0].ResourceVersion)
+	assert.Equal("8", sent[1].ResourceVersion, "the second try did not carry the API server's version")
+	assert.NotNil(sent[1].Status.Condition(redisfailoverv1.ConditionReady), "the second try did not start from the API server's status")
 	assert.Empty(logger.warn)
 	assert.Nil(rf.Status.Condition(redisfailoverv1.ConditionRedisUpdated))
-	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
 	client.AssertNumberOfCalls(t, "GetRedisFailover", 1)
+}
+
+// When the API server holds a newer generation, the spec of the pass is
+// older than the API server's. The write is not tried again, and the next
+// pass, which the new spec has already queued, writes the status.
+func TestAConditionWriteIsNotTriedAgainForANewerGeneration(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	rf := failoverAtGeneration(1)
+	rf.ResourceVersion = "7"
+	latest := failoverAtGeneration(2)
+	latest.ResourceVersion = "8"
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Once().Return(nil, conflictError())
+	client.On("GetRedisFailover", "testns", "status").Once().Return(latest, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+
+	assert.True(apierrors.IsConflict(handler.setConditions(rf, replacingTheMaster())))
+
+	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
+	assert.Equal("7", rf.ResourceVersion)
+	assert.Empty(logger.warn)
+}
+
+// reportMasterUnknown keeps the first cause of a hold, because the cause can
+// read differently from one pass to the next. A pass that holds an older
+// status does not see the hold, and its write loses a conflict. The retry
+// finds the hold on the API server and leaves it as it is.
+func TestAHoldOnTheServerKeepsItsFirstCauseAfterAConflict(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	rf := failoverAtGeneration(1)
+	latest := rf.DeepCopy()
+	latest.Status.SetCondition(redisfailoverv1.Condition{
+		Type: redisfailoverv1.ConditionMasterKnown, Status: redisfailoverv1.ConditionFalse, ObservedGeneration: 1,
+		Reason: redisfailoverv1.ReasonNodeNotInspected, Message: "the first cause",
+	}, metav1.Now())
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Once().Return(nil, conflictError())
+	client.On("GetRedisFailover", "testns", "status").Once().Return(latest, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+
+	handler.reportMasterUnknown(rf, errors.New("a second cause"))
+
+	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
+	assert.Empty(logger.warn)
+	assert.Equal("the first cause", rf.Status.Condition(redisfailoverv1.ConditionMasterKnown).Message)
 }
 
 // When the API server already holds the answer, the retry writes nothing and
