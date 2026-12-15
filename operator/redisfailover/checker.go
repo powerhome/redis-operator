@@ -33,6 +33,7 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 	if err != nil {
 		return false, err
 	}
+	r.recordUpdate(rf, "redis", update)
 	update.Type = redisfailoverv1.ConditionRedisUpdated
 	update.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
 	if err := r.setConditions(rf, update); err != nil {
@@ -40,6 +41,18 @@ func (r *RedisFailoverHandler) UpdateRedisesPods(rf *redisfailoverv1.RedisFailov
 			Errorf("Error attempting to update RedisFailover Status: %s", err)
 	}
 	return masterReplaced, nil
+}
+
+// recordUpdate sets the gauges for one component from the answer of this
+// pass. Every False answer holds the update, except InProgress: in that pass
+// the operator replaced a pod, so nothing waits. The gauges are set on every
+// pass that gets an answer, also when the status write fails, so a gauge does
+// not keep a hold that has ended. A pass that stops before the answer leaves
+// them as they were, as it leaves the condition.
+func (r *RedisFailoverHandler) recordUpdate(rf *redisfailoverv1.RedisFailover, component string, update redisfailoverv1.Condition) {
+	held := update.Status == redisfailoverv1.ConditionFalse && update.Reason != redisfailoverv1.ReasonInProgress
+	stalled := update.Reason == redisfailoverv1.ReasonStalled
+	r.mClient.SetUpdate(rf.Namespace, rf.Name, component, held, stalled)
 }
 
 func (r *RedisFailoverHandler) updateRedisesPods(rf *redisfailoverv1.RedisFailover) (redisfailoverv1.Condition, bool, error) {
@@ -566,6 +579,7 @@ func (r *RedisFailoverHandler) UpdateSentinelPods(rf *redisfailoverv1.RedisFailo
 	if err != nil {
 		return err
 	}
+	r.recordUpdate(rf, "sentinel", update)
 	update.Type = redisfailoverv1.ConditionSentinelUpdated
 	update.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
 	if err := r.setConditions(rf, update); err != nil {

@@ -186,6 +186,28 @@ replica out of sync with no pod to replace holds nothing, so the reason is
 The operator logs each change of a condition once: at Warn when it goes
 `False`, and at Info otherwise. The `Waiting to replace` lines log at Debug.
 
+Two gauges report a held update for each component, `redis` and `sentinel`:
+
+- `redis_operator_controller_update_held{namespace,resource,component}` is 1
+  while the operator holds the next pod replacement, and 0 otherwise. A pass
+  that replaces a pod holds nothing.
+- `redis_operator_controller_update_stalled{namespace,resource,component}` is 1
+  while a replica with a stalled sync holds it. It shows only on Redis 8.2 and
+  later, and it is always 0 for Sentinels.
+
+The gauges have no `reason` label. The conditions give the reason. A healthy
+roll holds for a short time at each replacement, for example while the Sentinels
+learn about a new replica. So alert on the stalled gauge.
+A healthy full sync that starts after failed attempts also shows as stalled
+until it finishes. Give the alert a `for:` that is longer than your longest
+full sync:
+
+```yaml
+- alert: RedisFailoverUpdateStalled
+  expr: redis_operator_controller_update_stalled == 1
+  for: 15m
+```
+
 ```
 $ kubectl get redisfailover
 NAME    REDIS   SENTINELS   AGE   READY   REDIS UPDATE   SENTINEL UPDATE

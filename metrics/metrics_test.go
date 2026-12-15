@@ -154,6 +154,42 @@ func TestPrometheusMetrics(t *testing.T) {
 			},
 			expCode: http.StatusOK,
 		},
+		{
+			name: "A stalled update is held and stalled",
+			addMetrics: func(rec metrics.Recorder) {
+				rec.SetUpdate("testns", "test", "redis", true, true)
+			},
+			expMetrics: []string{
+				`my_metrics_controller_update_held{component="redis",namespace="testns",resource="test"} 1`,
+				`my_metrics_controller_update_stalled{component="redis",namespace="testns",resource="test"} 1`,
+			},
+			expCode: http.StatusOK,
+		},
+		{
+			name: "An update that ends a hold reads 0 on both gauges",
+			addMetrics: func(rec metrics.Recorder) {
+				rec.SetUpdate("testns", "test", "redis", true, true)
+				rec.SetUpdate("testns", "test", "redis", false, false)
+			},
+			expMetrics: []string{
+				`my_metrics_controller_update_held{component="redis",namespace="testns",resource="test"} 0`,
+				`my_metrics_controller_update_stalled{component="redis",namespace="testns",resource="test"} 0`,
+			},
+			expCode: http.StatusOK,
+		},
+		{
+			name: "Each component should carry its own update",
+			addMetrics: func(rec metrics.Recorder) {
+				rec.SetUpdate("testns", "test", "redis", false, false)
+				rec.SetUpdate("testns", "test", "sentinel", true, false)
+			},
+			expMetrics: []string{
+				`my_metrics_controller_update_held{component="redis",namespace="testns",resource="test"} 0`,
+				`my_metrics_controller_update_held{component="sentinel",namespace="testns",resource="test"} 1`,
+				`my_metrics_controller_update_stalled{component="sentinel",namespace="testns",resource="test"} 0`,
+			},
+			expCode: http.StatusOK,
+		},
 	}
 
 	for _, test := range tests {
