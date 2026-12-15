@@ -65,9 +65,6 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 	if !ok {
 		return fmt.Errorf("can't handle the received object: not a redisfailover")
 	}
-	// The informer's cache owns obj. A status write that fails must not leave
-	// its change in the cache, where the next pass would read it as written.
-	rf = rf.DeepCopy()
 
 	if err := r.reportReconciling(rf); err != nil {
 		r.mClient.SetClusterError(rf.Namespace, rf.Name)
@@ -126,9 +123,10 @@ func (r *RedisFailoverHandler) reportReconciling(rf *redisfailoverv1.RedisFailov
 	if generation == rf.Status.ObservedGeneration {
 		return nil
 	}
-	rf.Status.ObservedGeneration = generation
-	rf.Status.RemoveCondition(redisfailoverv1.ConditionReady)
-	return r.writeStatus(rf)
+	status := *rf.Status.DeepCopy()
+	status.ObservedGeneration = generation
+	status.RemoveCondition(redisfailoverv1.ConditionReady)
+	return r.writeStatus(rf, status)
 }
 
 // reportRunning answers Ready at the end of a pass that finds every pod
@@ -148,8 +146,9 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 	if (r.reported(rf, ready) && r.reported(rf, master)) || !r.rfChecker.IsClusterRunning(rf) {
 		return nil
 	}
-	rf.Status.ObservedGeneration = generation
-	return r.setConditions(rf, ready, master)
+	status := *rf.Status.DeepCopy()
+	status.ObservedGeneration = generation
+	return r.writeConditions(rf, status, ready, master)
 }
 
 // setConditions records each condition as the current answer to its
@@ -163,8 +162,14 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 // the RedisFailover loses its write to a conflict, and the change it saw was
 // already logged.
 func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, conditions ...redisfailoverv1.Condition) error {
+	return r.writeConditions(rf, *rf.Status.DeepCopy(), conditions...)
+}
+
+// writeConditions sets the conditions on status, a copy of the status of rf,
+// and writes it when anything changed.
+func (r *RedisFailoverHandler) writeConditions(rf *redisfailoverv1.RedisFailover, status redisfailoverv1.RedisFailoverStatus, conditions ...redisfailoverv1.Condition) error {
 	now := metav1.Now()
-	write := rf.Status.HasStaleConditions()
+	write := status.HasStaleConditions() || status.ObservedGeneration != rf.Status.ObservedGeneration
 	var changes []redisfailoverv1.Condition
 	for _, c := range conditions {
 		if r.reported(rf, c) {
@@ -173,13 +178,13 @@ func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, 
 		if !sameAnswer(rf.Status.Condition(c.Type), c) {
 			changes = append(changes, c)
 		}
-		rf.Status.SetCondition(c, now)
+		status.SetCondition(c, now)
 		write = true
 	}
 	if !write {
 		return nil
 	}
-	if err := r.writeStatus(rf); err != nil {
+	if err := r.writeStatus(rf, status); err != nil {
 		return err
 	}
 	for _, c := range changes {
@@ -279,15 +284,25 @@ func (w *RedisFailoverHandler) createOwnerReferences(rf *redisfailoverv1.RedisFa
 	}
 }
 
-// writeStatus writes the status and keeps the version the API server assigns.
-// A reconcile writes the status several times, and a write that carries the
-// version from before an earlier one loses a conflict to a write this operator
-// made itself.
-func (r *RedisFailoverHandler) writeStatus(rf *redisfailoverv1.RedisFailover) error {
-	written, err := r.rfService.UpdateStatus(rf)
+// writeStatus writes status as the status of rf. rf is the object in the
+// informer's cache, and it takes the new status and version only after the
+// API server accepts the write.
+//
+// A write that fails leaves rf as the API server last sent it. If rf held the
+// change, the next pass would read it as written, and would not write or log
+// it. A write that succeeds goes into rf at once. The next pass then starts
+// from it, and not from the version before it, which would lose a conflict
+// before the watch event for the write arrives. A pass also writes several
+// times, and each write needs the version from the one before.
+func (r *RedisFailoverHandler) writeStatus(rf *redisfailoverv1.RedisFailover, status redisfailoverv1.RedisFailoverStatus) error {
+	// A shallow copy is enough: the client only encodes it.
+	next := *rf
+	next.Status = status
+	written, err := r.rfService.UpdateStatus(&next)
 	if err != nil {
 		return err
 	}
+	rf.Status = status
 	rf.ResourceVersion = written.ResourceVersion
 	return nil
 }
@@ -318,8 +333,9 @@ func (r *RedisFailoverHandler) reportUnsupportedReplicaCounts(rf *redisfailoverv
 		return nil
 	}
 
-	rf.Status.Warnings = reasons
-	if err := r.writeStatus(rf); err != nil {
+	status := *rf.Status.DeepCopy()
+	status.Warnings = reasons
+	if err := r.writeStatus(rf, status); err != nil {
 		// The status this reconcile holds is one version behind whenever the
 		// spec has just been written, and these warnings are derived state
 		// that the next reconcile recomputes a few seconds from now. Failing

@@ -284,7 +284,6 @@ func TestAFailedHealStillReachesTheReplacement(t *testing.T) {
 	unreachable := errors.New("dial tcp 10.0.0.1:6380: connect: connection refused")
 
 	mrfs := statusWritingClient()
-	mrfs.On("UpdateStatus", rf).Maybe().Return(rf, nil)
 
 	mrfc := &mRFService.RedisFailoverCheck{}
 	mrfc.On("IsRedisRunning", rf).Once().Return(true)

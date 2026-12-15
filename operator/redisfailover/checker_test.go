@@ -650,7 +650,7 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 		mrfc.On("GetNumberMasters", rf).Once().Return(0, unreachable)
 		// Once for MasterKnown, and once for SentinelUpdated, which the pass
 		// answers after the hold.
-		mrfs.On("UpdateStatus", rf).Twice().Return(rf, nil)
+		mrfs.On("UpdateStatus", mock.Anything).Twice().Return(rf, nil)
 		mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
 		mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
 
@@ -701,7 +701,7 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 		assert.Error(handler.CheckAndHeal(rf))
 
 		// The hold can last indefinitely, so writing it once is the point.
-		mrfs.AssertNotCalled(t, "UpdateStatus", rf)
+		mrfs.AssertNotCalled(t, "UpdateStatus", mock.Anything)
 	})
 
 	// GetNumberMasters finds one master as soon as one node answers as master,

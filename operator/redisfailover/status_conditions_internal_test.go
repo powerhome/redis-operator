@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,6 +70,30 @@ func TestHandleLeavesTheCachedObjectAloneWhenAWriteFails(t *testing.T) {
 	// The next pass finds the generation not yet written, and writes it again.
 	assert.Error(handler.Handle(context.TODO(), cached))
 	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
+}
+
+// A write that succeeds goes into the cached object at once. The next pass
+// starts from it. If it started from the version before the write, it would
+// write the change again and lose a conflict, and a change it found would be
+// neither written nor logged.
+func TestHandlePutsASuccessfulWriteInTheCachedObject(t *testing.T) {
+	assert := assert.New(t)
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(&redisfailoverv1.RedisFailover{
+		ObjectMeta: metav1.ObjectMeta{ResourceVersion: "8"},
+	}, nil)
+	handler := NewRedisFailoverHandler(Config{}, client, &mRFService.RedisFailoverCheck{}, nil, nil, metrics.Dummy, log.Dummy)
+	cached := failoverAtGeneration(4)
+	cached.ResourceVersion = "7"
+	cached.Status.ObservedGeneration = 3
+	// Handle stops at validation, right after its first write.
+	cached.Name = strings.Repeat("x", 49)
+
+	assert.Error(handler.Handle(context.TODO(), cached))
+
+	assert.Equal("8", cached.ResourceVersion)
+	assert.Equal(int64(4), cached.Status.ObservedGeneration)
+	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 }
 
 func TestReportReconcilingRecordsTheFirstGeneration(t *testing.T) {
