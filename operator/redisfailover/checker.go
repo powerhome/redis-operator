@@ -200,9 +200,6 @@ func redisUpdated(status redisfailoverv1.ConditionStatus, reason, message string
 	return redisfailoverv1.Condition{Status: status, Reason: reason, Message: message}
 }
 
-// syncHold says why a replica that is not in sync holds the next replacement.
-// The message holds only facts that stay the same from pass to pass, so the
-// status is written when the hold changes and not on each pass.
 // sentinelAnswer gives the part of a hold message that says why the Sentinels
 // hold a replacement. It leaves out the text of the error under the hold,
 // which can change on each pass, for example with the local port of a
@@ -216,6 +213,9 @@ func sentinelAnswer(err error) string {
 	return "the operator could not get the pod addresses for the Sentinel check"
 }
 
+// syncHold says why a replica that is not in sync holds the next replacement.
+// The message holds only facts that stay the same from pass to pass, so the
+// status is written when the hold changes and not on each pass.
 func syncHold(next, replica string, sync redis.ReplicaSync) redisfailoverv1.Condition {
 	// In bootstrap mode every pod is a replica, so the pod that waits can be
 	// the replica it waits on.
@@ -305,8 +305,8 @@ func (r *RedisFailoverHandler) applyCredentialChange(rf *redisfailoverv1.RedisFa
 // Only written when the state changes, since the condition would otherwise be
 // rewritten on every pass for as long as it lasts. The cause can read
 // differently from one pass to the next, so a hold already reported is left
-// as it is. checkAndHeal sets it True again in the first pass that inspects
-// every node.
+// as it is. reportRunning sets it True again at the end of a pass that finds
+// every pod Running.
 func (r *RedisFailoverHandler) reportMasterUnknown(rf *redisfailoverv1.RedisFailover, cause error) {
 	hold := redisfailoverv1.Condition{
 		Type:               redisfailoverv1.ConditionMasterKnown,
