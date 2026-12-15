@@ -1,12 +1,14 @@
 package redisfailover
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
@@ -48,6 +50,25 @@ func failoverAtGeneration(generation int64) *redisfailoverv1.RedisFailover {
 	return &redisfailoverv1.RedisFailover{
 		ObjectMeta: metav1.ObjectMeta{Name: "status", Namespace: "testns", Generation: generation},
 	}
+}
+
+// Handle gets the informer's cached object. When a status write fails with an
+// error other than a conflict, no watch event replaces that object. If Handle
+// changed it, the next pass would find the change there and not write it.
+func TestHandleLeavesTheCachedObjectAloneWhenAWriteFails(t *testing.T) {
+	assert := assert.New(t)
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(nil, errors.New("the server was unable to return a response in the time allotted"))
+	handler := NewRedisFailoverHandler(Config{}, client, &mRFService.RedisFailoverCheck{}, nil, nil, metrics.Dummy, log.Dummy)
+	cached := failoverAtGeneration(4)
+	cached.Status.ObservedGeneration = 3
+
+	assert.Error(handler.Handle(context.TODO(), cached))
+	require.Equal(t, int64(3), cached.Status.ObservedGeneration, "the failed write changed the cached object")
+
+	// The next pass finds the generation not yet written, and writes it again.
+	assert.Error(handler.Handle(context.TODO(), cached))
+	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
 }
 
 func TestReportReconcilingRecordsTheFirstGeneration(t *testing.T) {

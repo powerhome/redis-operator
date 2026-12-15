@@ -65,6 +65,9 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 	if !ok {
 		return fmt.Errorf("can't handle the received object: not a redisfailover")
 	}
+	// The informer's cache owns obj. A status write that fails must not leave
+	// its change in the cache, where the next pass would read it as written.
+	rf = rf.DeepCopy()
 
 	if err := r.reportReconciling(rf); err != nil {
 		r.mClient.SetClusterError(rf.Namespace, rf.Name)
