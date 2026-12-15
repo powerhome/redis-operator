@@ -229,7 +229,7 @@ func syncHold(next, replica string, sync redis.ReplicaSync) redisfailoverv1.Cond
 			fmt.Sprintf("Holding %s until %s is told which Redis is its master", next, replica))
 	case sync.Stalled():
 		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonStalled,
-			fmt.Sprintf("Holding %s: %s cannot finish its sync with %s. Its link is down after three or more sync attempts", next, replica, sync.MasterHost))
+			fmt.Sprintf("Holding %s: %s has not synced with %s after three or more attempts", next, replica, sync.MasterHost))
 	case !sync.StallKnown():
 		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonSyncing,
 			fmt.Sprintf("Holding %s until %s is in sync with %s. This Redis version does not report a stalled sync", next, replica, sync.MasterHost))

@@ -32,11 +32,15 @@ type ReplicaSync struct {
 	SyncAttempts int
 }
 
-// Stalled tells whether the replica cannot finish its sync: the link is down
-// and Redis has tried to sync three times or more. A transfer that stops
-// moving counts too, because Redis cancels it after repl-timeout and tries
-// again. A master that cannot be reached also makes the count climb. That is
-// a stall too, because the sync makes no progress.
+// Stalled tells whether the link is down after three or more sync attempts.
+// A sync that cannot finish reaches that count, because Redis tries again
+// after each failure. A transfer that stops moving counts too: Redis cancels
+// it after repl-timeout and tries again. A master that cannot be reached also
+// makes the count climb.
+//
+// A healthy full sync that starts after failed attempts also reads as
+// stalled until it finishes. While a transfer runs, INFO shows nothing that
+// tells it from a transfer that fails when the replica loads the RDB.
 func (s ReplicaSync) Stalled() bool {
 	return !s.LinkUp && s.MasterHost != NoMasterYet && s.SyncAttempts >= stalledAfterAttempts
 }

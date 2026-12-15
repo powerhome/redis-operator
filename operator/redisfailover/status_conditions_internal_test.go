@@ -335,5 +335,5 @@ func TestSyncHoldNamesAPodThatWaitsOnItselfOnce(t *testing.T) {
 	c := syncHold("rfr-boot-0", "rfr-boot-0", redis.ReplicaSync{MasterHost: "rfrm-redis", SyncAttempts: 31})
 
 	assert.Equal(t, redisfailoverv1.ReasonStalled, c.Reason)
-	assert.Equal(t, "Holding rfr-boot-0: it cannot finish its sync with rfrm-redis. Its link is down after three or more sync attempts", c.Message)
+	assert.Equal(t, "Holding rfr-boot-0: it has not synced with rfrm-redis after three or more attempts", c.Message)
 }

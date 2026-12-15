@@ -1337,7 +1337,7 @@ func TestUpdateRedisesPodsSaysWhyItHolds(t *testing.T) {
 			name:    "a sync that keeps failing",
 			sync:    redis.ReplicaSync{MasterHost: "10.0.0.1", SyncAttempts: 7},
 			reason:  redisfailoverv1.ReasonStalled,
-			message: "Holding rfr-test-1: rfr-test-2 cannot finish its sync with 10.0.0.1. Its link is down after three or more sync attempts",
+			message: "Holding rfr-test-1: rfr-test-2 has not synced with 10.0.0.1 after three or more attempts",
 		},
 		{
 			name:    "Redis older than 8.2",

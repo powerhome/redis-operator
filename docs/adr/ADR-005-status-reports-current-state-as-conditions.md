@@ -79,13 +79,14 @@ hide one of the two.
 The condition is always written, so an empty value means only that the operator
 has not reported yet.
 
-**The operator tells a sync that moves from one that cannot finish, with no
-state of its own.** Redis 8.2 and later report `master_current_sync_attempts`,
+**The operator reports a stalled sync with no state of its own.** Redis 8.2 and later report `master_current_sync_attempts`,
 the number of sync attempts since the link was last up. The operator reads it
 from the `INFO replication` reply it already gets. With the link down, 3 or more
 attempts is `Stalled`. A transfer that stops moving reaches that count too:
 Redis cancels it after `repl-timeout` and connects again. Otherwise the hold is
-`Syncing`. On older
+`Syncing`. A healthy full sync that starts after failed attempts is also
+`Stalled` until it finishes. While a transfer runs, `INFO` shows nothing that
+tells it from a transfer that fails when the replica loads the RDB. On older
 Redis versions the counter does not exist, and the operator reports `Syncing`
 with a message that says it cannot tell.
 
