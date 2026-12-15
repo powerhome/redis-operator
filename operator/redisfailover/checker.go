@@ -465,13 +465,6 @@ func (r *RedisFailoverHandler) checkAndHeal(rf *redisfailoverv1.RedisFailover) e
 
 	case 1:
 		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.NUMBER_OF_MASTERS, metrics.NOT_APPLICABLE, nil)
-		// Here, not at the end of the pass, because a pass can stop later for
-		// other reasons, and a node that answers again ends the hold that
-		// reportMasterUnknown recorded.
-		if err := r.reportMasterKnown(rf); err != nil {
-			r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace).
-				Errorf("Error attempting to update RedisFailover Status: %s", err)
-		}
 	default:
 		setRedisCheckerMetrics(r.mClient, "redis", rf.Namespace, rf.Name, metrics.NUMBER_OF_MASTERS, metrics.NOT_APPLICABLE, errors.New("multiple masters detected"))
 		return errors.New("more than one master, fix manually")

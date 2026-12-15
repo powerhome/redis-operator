@@ -149,12 +149,6 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 	return r.setConditions(rf, ready, master)
 }
 
-// reportMasterKnown answers that the master is known, once a pass has
-// inspected every Redis node.
-func (r *RedisFailoverHandler) reportMasterKnown(rf *redisfailoverv1.RedisFailover) error {
-	return r.setConditions(rf, masterKnown(rf, rf.GetObjectMeta().GetGeneration()))
-}
-
 // setConditions records each condition as the current answer to its
 // question. It writes the status once when anything changed, and then logs
 // each answer that changed.

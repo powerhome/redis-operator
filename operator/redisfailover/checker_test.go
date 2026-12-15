@@ -704,9 +704,10 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 		mrfs.AssertNotCalled(t, "UpdateStatus", rf)
 	})
 
-	// The hold ends in the first pass that inspects every node and finds one
-	// master, even when that pass stops before every pod is Running.
-	t.Run("ends the hold when the master is found", func(t *testing.T) {
+	// GetNumberMasters finds one master as soon as one node answers as master,
+	// also while another node does not answer. That node can be a second
+	// master, so the hold stays until a pass finds every pod Running.
+	t.Run("keeps the hold while a node does not answer", func(t *testing.T) {
 		assert := assert.New(t)
 
 		rf := generateRF(false, false)
@@ -721,16 +722,19 @@ func TestCheckAndHealReportsThatTheMasterCouldNotBeDetermined(t *testing.T) {
 		mrfc.On("IsRedisRunning", rf).Once().Return(true)
 		mrfc.On("IsSentinelRunning", rf).Once().Return(true)
 		mrfc.On("GetNumberMasters", rf).Once().Return(1, nil)
-		mrfc.On("GetMasterIP", rf).Return("", errors.New("the pass stops here"))
+		mrfc.On("GetMasterIP", rf).Return("10.0.0.2", nil)
+		mrfc.On("CheckAllSlavesFromMaster", "10.0.0.2", rf).Return(unreachable)
+		mrfh := &mRFService.RedisFailoverHeal{}
+		mrfh.On("SetMasterOnAll", "10.0.0.2", rf).Return(unreachable)
 		mrfc.On("GetSentinelSetUpdateRevision", rf).Maybe().Return("1", nil)
 		mrfc.On("GetSentinelsPods", rf).Maybe().Return([]string{}, nil)
 
-		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, &mRFService.RedisFailoverHeal{}, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+		handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
 		assert.Error(handler.CheckAndHeal(rf))
 
 		known := rf.Status.Condition(redisfailoverv1.ConditionMasterKnown)
-		assert.Equal(redisfailoverv1.ConditionTrue, known.Status)
-		assert.Equal(redisfailoverv1.ReasonFound, known.Reason)
+		assert.Equal(redisfailoverv1.ConditionFalse, known.Status)
+		assert.Equal(redisfailoverv1.ReasonNodeNotInspected, known.Reason)
 	})
 }
 
@@ -2043,8 +2047,7 @@ func TestCheckAndHealBootstrapModeRepointsTheSentinelsBehindOneItCannotReach(t *
 	mrfh.AssertExpectations(t)
 }
 
-// statusWritingClient accepts status writes. A pass that finds the master
-// records MasterKnown True.
+// statusWritingClient accepts status writes.
 func statusWritingClient() *mRFService.RedisFailoverClient {
 	c := &mRFService.RedisFailoverClient{}
 	c.On("UpdateStatus", mock.Anything).Maybe().Return(&redisfailoverv1.RedisFailover{}, nil)
