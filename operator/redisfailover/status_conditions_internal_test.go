@@ -337,3 +337,12 @@ func TestSyncHoldNamesAPodThatWaitsOnItselfOnce(t *testing.T) {
 	assert.Equal(t, redisfailoverv1.ReasonStalled, c.Reason)
 	assert.Equal(t, "Holding rfr-boot-0: it has not synced with rfrm-redis after three or more attempts", c.Message)
 }
+
+// A pod that answers as a master reports no master host and no sync count.
+// The message must not name an empty master, nor blame the Redis version.
+func TestSyncHoldWhenThePodReportsNoMaster(t *testing.T) {
+	c := syncHold("rfr-test-1", "rfr-test-2", redis.ReplicaSync{SyncAttempts: -1})
+
+	assert.Equal(t, redisfailoverv1.ReasonSyncing, c.Reason)
+	assert.Equal(t, "Holding rfr-test-1 until rfr-test-2 replicates from the master. It reports no master", c.Message)
+}

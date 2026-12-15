@@ -70,6 +70,12 @@ func TestReplicaSyncReadsOneReply(t *testing.T) {
 			masterHost:  "10.244.3.7",
 			syncAttempt: -1,
 		},
+		{
+			// A failover can promote the pod between the operator's reads.
+			name:        "a master",
+			info:        "role:master\r\nconnected_slaves:1\r\nslave0:ip=10.244.3.8,port=6379,state=online,offset=10,lag=0\r\n",
+			syncAttempt: -1,
+		},
 	}
 
 	for _, test := range tests {

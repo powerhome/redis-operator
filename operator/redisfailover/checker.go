@@ -227,6 +227,11 @@ func syncHold(next, replica string, sync redis.ReplicaSync) redisfailoverv1.Cond
 	case sync.MasterHost == redis.NoMasterYet:
 		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonSyncing,
 			fmt.Sprintf("Holding %s until %s is told which Redis is its master", next, replica))
+	case sync.MasterHost == "":
+		// The pod answered as a master, so it reports neither a master nor a
+		// sync count. A failover between the operator's reads does this.
+		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonSyncing,
+			fmt.Sprintf("Holding %s until %s replicates from the master. It reports no master", next, replica))
 	case sync.Stalled():
 		return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonStalled,
 			fmt.Sprintf("Holding %s: %s has not synced with %s after three or more attempts", next, replica, sync.MasterHost))
