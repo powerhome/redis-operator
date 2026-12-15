@@ -63,6 +63,8 @@ func TestHandleLeavesTheCachedObjectAloneWhenAWriteFails(t *testing.T) {
 	handler := NewRedisFailoverHandler(Config{}, client, &mRFService.RedisFailoverCheck{}, nil, nil, metrics.Dummy, log.Dummy)
 	cached := failoverAtGeneration(4)
 	cached.Status.ObservedGeneration = 3
+	// Handle stops at validation, after the write.
+	cached.Name = strings.Repeat("x", 49)
 
 	assert.Error(handler.Handle(context.TODO(), cached))
 	require.Equal(t, int64(3), cached.Status.ObservedGeneration, "the failed write changed the cached object")
@@ -94,6 +96,48 @@ func TestHandlePutsASuccessfulWriteInTheCachedObject(t *testing.T) {
 	assert.Equal("8", cached.ResourceVersion)
 	assert.Equal(int64(4), cached.Status.ObservedGeneration)
 	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
+}
+
+// A status write that fails does not stop the pass. While status writes
+// fail, the operator still replaces pods and heals the failover, and the next
+// pass writes the status again.
+func TestAFailedStatusWriteDoesNotStopThePass(t *testing.T) {
+	tests := []struct {
+		name   string
+		cached func() *redisfailoverv1.RedisFailover
+	}{
+		{
+			name: "the new generation",
+			cached: func() *redisfailoverv1.RedisFailover {
+				rf := failoverWithCounts(3, 3)
+				rf.Generation = 4
+				rf.Status.ObservedGeneration = 3
+				return rf
+			},
+		},
+		{
+			name: "the replica count warnings",
+			cached: func() *redisfailoverv1.RedisFailover {
+				rf := failoverWithCounts(1, 2)
+				rf.Generation = 4
+				rf.Status.ObservedGeneration = 4
+				return rf
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			client := &mRFService.RedisFailoverClient{}
+			client.On("UpdateStatus", mock.Anything).Return(nil, errors.New("admission webhook denied the request"))
+			client.On("EnsureRedisService", mock.Anything, mock.Anything, mock.Anything).Return(errors.New("the pass reached Ensure"))
+			handler := NewRedisFailoverHandler(Config{}, client, &mRFService.RedisFailoverCheck{}, nil, nil, metrics.Dummy, log.Dummy)
+
+			err := handler.Handle(context.TODO(), test.cached())
+
+			assert.EqualError(t, err, "the pass reached Ensure")
+			client.AssertNumberOfCalls(t, "UpdateStatus", 1)
+		})
+	}
 }
 
 func TestReportReconcilingRecordsTheFirstGeneration(t *testing.T) {

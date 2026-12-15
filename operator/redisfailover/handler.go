@@ -66,10 +66,12 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 		return fmt.Errorf("can't handle the received object: not a redisfailover")
 	}
 
+	// A status write that fails does not stop the pass. Healing does not
+	// depend on the status, and the next pass writes the change again,
+	// because the cached object takes a status only after a write succeeds.
+	// While the write fails, observedGeneration stays behind, so krane waits.
 	if err := r.reportReconciling(rf); err != nil {
-		r.mClient.SetClusterError(rf.Namespace, rf.Name)
 		r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
-		return err
 	}
 
 	if err := rf.Validate(); err != nil {
@@ -78,9 +80,7 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 	}
 
 	if err := r.reportUnsupportedReplicaCounts(rf); err != nil {
-		r.mClient.SetClusterError(rf.Namespace, rf.Name)
 		r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
-		return err
 	}
 
 	// Create owner refs so the objects manager by this handler have ownership to the
