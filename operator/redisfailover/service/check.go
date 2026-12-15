@@ -240,8 +240,21 @@ func (r *RedisFailoverChecker) CheckSentinelQuorum(rFailover *redisfailoverv1.Re
 	}
 }
 
+// SentinelRefusal is the answer that the Sentinels could not carry out a
+// failover. Its reason names a Sentinel and reads the same on each pass, so a
+// status message can carry it. An error of another type means the operator
+// could not ask, and its text can change on each pass.
+type SentinelRefusal struct {
+	Reason string
+}
+
+func (e *SentinelRefusal) Error() string {
+	return e.Reason
+}
+
 // CheckSentinelsCanFailover reports whether every Sentinel holds a replica it
-// could promote, which is what taking the master away asks them to do.
+// could promote, which is what taking the master away asks them to do. It
+// returns a *SentinelRefusal when one does not.
 //
 // A Sentinel learns replicas by reading the master's replica list, and both
 // SENTINEL REMOVE and SENTINEL RESET discard what it learned. Until it has read
@@ -264,7 +277,7 @@ func (r *RedisFailoverChecker) CheckSentinelsCanFailover(rf *redisfailoverv1.Red
 		return err
 	}
 	if len(sentinels) == 0 {
-		return errors.New("no sentinel is running to fail over")
+		return &SentinelRefusal{Reason: "no sentinel is running to fail over"}
 	}
 
 	port := rf.Spec.Sentinel.Port.ToString()
@@ -275,9 +288,9 @@ func (r *RedisFailoverChecker) CheckSentinelsCanFailover(rf *redisfailoverv1.Red
 		}
 		if up == 0 {
 			if podBeingReplaced == "" {
-				return fmt.Errorf("sentinel %s holds no replica it could promote", sip)
+				return &SentinelRefusal{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote", sip)}
 			}
-			return fmt.Errorf("sentinel %s holds no replica it could promote once %s is gone", sip, podBeingReplaced)
+			return &SentinelRefusal{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote once %s is gone", sip, podBeingReplaced)}
 		}
 	}
 	return nil

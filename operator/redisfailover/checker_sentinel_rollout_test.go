@@ -209,6 +209,8 @@ func TestNoMasterToCompareAgainstHoldsTheStalePod(t *testing.T) {
 
 	assert.NoError(handler.UpdateSentinelPods(rf))
 	assert.Equal(redisfailoverv1.ReasonNoAgreedMaster, sentinelUpdatedReason(rf))
+	// The error text can change on each pass, so the message leaves it out.
+	assert.Equal("Holding rfs-test-1: the operator cannot find the master to compare the Sentinels with", rf.Status.Condition(redisfailoverv1.ConditionSentinelUpdated).Message)
 
 	mrfh.AssertNotCalled(t, "DeletePod", stale, rf)
 	mrfc.AssertNotCalled(t, "CheckSentinelsCanSpareOne", rf, int32(0), int32(0))

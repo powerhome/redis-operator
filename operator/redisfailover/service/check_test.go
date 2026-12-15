@@ -1546,6 +1546,8 @@ func TestCheckSentinelsCanFailover(t *testing.T) {
 		replicasUp  map[string]int32
 		askingFails bool
 		errExpected bool
+		// A refusal reads the same on each pass. A failure to ask does not.
+		refused bool
 	}{
 		{
 			name:       "every sentinel holds one",
@@ -1555,11 +1557,13 @@ func TestCheckSentinelsCanFailover(t *testing.T) {
 			name:        "one holds none",
 			replicasUp:  map[string]int32{"0.0.0.0": 1, "1.1.1.1": 0},
 			errExpected: true,
+			refused:     true,
 		},
 		{
 			name:        "none holds any",
 			replicasUp:  map[string]int32{"0.0.0.0": 0, "1.1.1.1": 0},
 			errExpected: true,
+			refused:     true,
 		},
 		{
 			name:        "one cannot be asked",
@@ -1595,6 +1599,8 @@ func TestCheckSentinelsCanFailover(t *testing.T) {
 			} else {
 				assert.NoError(err)
 			}
+			var refusal *rfservice.SentinelRefusal
+			assert.Equal(test.refused, errors.As(err, &refusal))
 		})
 	}
 }
@@ -1611,7 +1617,8 @@ func TestCheckSentinelsCanFailoverWithNoSentinels(t *testing.T) {
 
 	checker := rfservice.NewRedisFailoverChecker(ms, &mRedisService.Client{}, log.DummyLogger{}, metrics.Dummy)
 
-	assert.Error(checker.CheckSentinelsCanFailover(rf, ""))
+	var refusal *rfservice.SentinelRefusal
+	assert.ErrorAs(checker.CheckSentinelsCanFailover(rf, ""), &refusal)
 }
 
 // The caller holds a pod name and a Sentinel holds an address, so the name has

@@ -9,6 +9,7 @@ import (
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/metrics"
+	rfservice "github.com/spotahome/redis-operator/operator/redisfailover/service"
 	"github.com/spotahome/redis-operator/service/redis"
 )
 
@@ -154,7 +155,7 @@ func (r *RedisFailoverHandler) updateRedisesPods(rf *redisfailoverv1.RedisFailov
 		if err := failoverPossible(pod); err != nil {
 			logger.Debugf("Waiting to replace %s: %s", pod, err.Error())
 			if refused == "" {
-				refused = fmt.Sprintf("Holding %s: %s", pod, err.Error())
+				refused = fmt.Sprintf("Holding %s: %s", pod, sentinelAnswer(err))
 			}
 			continue
 		}
@@ -182,7 +183,7 @@ func (r *RedisFailoverHandler) updateRedisesPods(rf *redisfailoverv1.RedisFailov
 		if err := failoverPossible(""); err != nil {
 			logger.Debugf("Waiting to replace the master %s: %s", master, err.Error())
 			if refused == "" {
-				refused = fmt.Sprintf("Holding the master %s: %s", master, err.Error())
+				refused = fmt.Sprintf("Holding the master %s: %s", master, sentinelAnswer(err))
 			}
 			return redisUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonWaitingForSentinels, refused), false, nil
 		}
@@ -202,6 +203,20 @@ func redisUpdated(status redisfailoverv1.ConditionStatus, reason, message string
 // syncHold says why a replica that is not in sync holds the next replacement.
 // The message holds only facts that stay the same from pass to pass, so the
 // status is written when the hold changes and not on each pass.
+// sentinelAnswer gives the part of a hold message that says why the Sentinels
+// could not carry out a failover. A refusal names the Sentinel and reads the
+// same on each pass. Any other error is a failure to ask, and its text can
+// change on each pass, for example with the local port of a timed-out
+// connection. That text would rewrite the status, and log a change, on every
+// pass, so the message gives fixed words and the Debug log has the error.
+func sentinelAnswer(err error) string {
+	var refusal *rfservice.SentinelRefusal
+	if errors.As(err, &refusal) {
+		return refusal.Reason
+	}
+	return "the operator could not ask the Sentinels what they could promote"
+}
+
 func syncHold(next, replica string, sync redis.ReplicaSync) redisfailoverv1.Condition {
 	// In bootstrap mode every pod is a replica, so the pod that waits can be
 	// the replica it waits on.
@@ -580,7 +595,7 @@ func (r *RedisFailoverHandler) updateSentinelPods(rf *redisfailoverv1.RedisFailo
 		// against, which is ordinary and is not a pass to take one away in.
 		logger.Debugf("Waiting to replace sentinel %s: %s", stale, err.Error())
 		return sentinelUpdated(redisfailoverv1.ConditionFalse, redisfailoverv1.ReasonNoAgreedMaster,
-			fmt.Sprintf("Holding %s: the operator cannot find the master to compare the Sentinels with: %s", stale, err.Error())), nil
+			fmt.Sprintf("Holding %s: the operator cannot find the master to compare the Sentinels with", stale)), nil
 	}
 
 	reporting, err := r.sentinelsReportingMaster(rf, master, masterPort)

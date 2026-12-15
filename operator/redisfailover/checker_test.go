@@ -19,6 +19,7 @@ import (
 	mRFService "github.com/spotahome/redis-operator/mocks/operator/redisfailover/service"
 	mK8SService "github.com/spotahome/redis-operator/mocks/service/k8s"
 	rfOperator "github.com/spotahome/redis-operator/operator/redisfailover"
+	rfservice "github.com/spotahome/redis-operator/operator/redisfailover/service"
 	"github.com/spotahome/redis-operator/service/redis"
 )
 
@@ -1383,6 +1384,61 @@ func TestUpdateRedisesPodsSaysWhyItHolds(t *testing.T) {
 			if updated := rf.Status.Condition(redisfailoverv1.ConditionRedisUpdated); assert.NotNil(updated) {
 				assert.Equal(redisfailoverv1.ConditionFalse, updated.Status)
 				assert.Equal(test.reason, updated.Reason)
+				assert.Equal(test.message, updated.Message)
+			}
+		})
+	}
+}
+
+// A Sentinel's refusal names the Sentinel, and the message keeps it. A failure
+// to ask the Sentinels carries text that changes on each pass, such as a local
+// port, so the message gives fixed words and the status is not written again.
+func TestUpdateRedisesPodsSaysWhySentinelsHold(t *testing.T) {
+	tests := []struct {
+		name    string
+		err     error
+		message string
+	}{
+		{
+			name:    "a Sentinel refuses",
+			err:     &rfservice.SentinelRefusal{Reason: "sentinel 10.0.1.1 holds no replica it could promote once rfr-test-1 is gone"},
+			message: "Holding rfr-test-1: sentinel 10.0.1.1 holds no replica it could promote once rfr-test-1 is gone",
+		},
+		{
+			name:    "a Sentinel cannot be asked",
+			err:     errors.New("asking sentinel 10.0.1.1 what it could promote: read tcp 10.0.0.9:41234->10.0.1.1:26379: i/o timeout"),
+			message: "Holding rfr-test-1: the operator could not ask the Sentinels what they could promote",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert := assert.New(t)
+			rf := generateRF(false, false)
+
+			mrfc := &mRFService.RedisFailoverCheck{}
+			mrfc.On("GetStatefulSetUpdateRevision", rf).Once().Return("2", nil)
+			mrfc.On("GetRedisesSlavesPods", rf).Once().Return([]string{"rfr-test-1", "rfr-test-2"}, nil)
+			mrfc.On("GetRedisesPodsWaitingOnFilesystemResize", rf).Once().Return(map[string]bool{}, nil)
+			mrfc.On("GetPodRevisionHash", "rfr-test-1", rf).Once().Return("1", nil)
+			mrfc.On("GetPodRevisionHash", "rfr-test-2", rf).Once().Return("2", nil)
+			mrfc.On("GetRedisesMasterPod", rf).Once().Return("rfr-test-0", nil)
+			mrfc.On("GetPodRevisionHash", "rfr-test-0", rf).Once().Return("2", nil)
+			mrfc.On("GetRedisesAddresses", rf).Once().Return(map[string]string{
+				"rfr-test-0": "10.0.0.1", "rfr-test-1": "10.0.0.2", "rfr-test-2": "10.0.0.3",
+			}, nil)
+			mrfc.On("GetMasterIP", rf).Once().Return("10.0.0.1", nil)
+			mrfc.On("CheckRedisReplicaSync", mock.Anything, rf).Return(redis.ReplicaSync{Ready: true, LinkUp: true, MasterHost: "10.0.0.1", SyncAttempts: 1}, nil)
+			mrfc.On("CheckSentinelsCanFailover", rf, "rfr-test-1").Once().Return(test.err)
+			mrfh := &mRFService.RedisFailoverHeal{}
+
+			handler := rfOperator.NewRedisFailoverHandler(generateConfig(), statusWritingClient(), mrfc, mrfh, &mK8SService.Services{}, metrics.Dummy, log.Dummy)
+			_, err := handler.UpdateRedisesPods(rf)
+
+			assert.NoError(err)
+			mrfh.AssertNotCalled(t, "DeletePod", mock.Anything, mock.Anything)
+			if updated := rf.Status.Condition(redisfailoverv1.ConditionRedisUpdated); assert.NotNil(updated) {
+				assert.Equal(redisfailoverv1.ReasonWaitingForSentinels, updated.Reason)
 				assert.Equal(test.message, updated.Message)
 			}
 		})
