@@ -143,7 +143,7 @@ func (r *RedisFailoverHandler) updateRedisesPods(rf *redisfailoverv1.RedisFailov
 	}
 	logger := r.logger.WithField("redisfailover", rf.ObjectMeta.Name).WithField("namespace", rf.ObjectMeta.Namespace)
 
-	// The first refusal is the one reported. It names the pod that would go
+	// The first hold is the one reported. It names the pod that would go
 	// next, and RedisUpdated holds one reason.
 	refused := ""
 	for _, pod := range stale {
@@ -204,17 +204,16 @@ func redisUpdated(status redisfailoverv1.ConditionStatus, reason, message string
 // The message holds only facts that stay the same from pass to pass, so the
 // status is written when the hold changes and not on each pass.
 // sentinelAnswer gives the part of a hold message that says why the Sentinels
-// could not carry out a failover. A refusal names the Sentinel and reads the
-// same on each pass. Any other error is a failure to ask, and its text can
-// change on each pass, for example with the local port of a timed-out
-// connection. That text would rewrite the status, and log a change, on every
-// pass, so the message gives fixed words and the Debug log has the error.
+// hold a replacement. It leaves out the text of the error under the hold,
+// which can change on each pass, for example with the local port of a
+// timed-out connection. That text would rewrite the status, and log a change,
+// on every pass. The Debug log has the full error.
 func sentinelAnswer(err error) string {
-	var refusal *rfservice.SentinelRefusal
-	if errors.As(err, &refusal) {
-		return refusal.Reason
+	var hold *rfservice.SentinelHold
+	if errors.As(err, &hold) {
+		return hold.Reason
 	}
-	return "the operator could not ask the Sentinels what they could promote"
+	return "the operator could not get the pod addresses for the Sentinel check"
 }
 
 func syncHold(next, replica string, sync redis.ReplicaSync) redisfailoverv1.Condition {

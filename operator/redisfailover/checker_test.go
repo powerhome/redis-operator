@@ -1394,9 +1394,9 @@ func TestUpdateRedisesPodsSaysWhyItHolds(t *testing.T) {
 	}
 }
 
-// A Sentinel's refusal names the Sentinel, and the message keeps it. A failure
-// to ask the Sentinels carries text that changes on each pass, such as a local
-// port, so the message gives fixed words and the status is not written again.
+// The message names the Sentinel that holds the replacement. It leaves out
+// the text of the error under the hold, which changes on each pass, such as a
+// local port, so the status is not written again on each pass.
 func TestUpdateRedisesPodsSaysWhySentinelsHold(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1405,13 +1405,21 @@ func TestUpdateRedisesPodsSaysWhySentinelsHold(t *testing.T) {
 	}{
 		{
 			name:    "a Sentinel refuses",
-			err:     &rfservice.SentinelRefusal{Reason: "sentinel 10.0.1.1 holds no replica it could promote once rfr-test-1 is gone"},
+			err:     &rfservice.SentinelHold{Reason: "sentinel 10.0.1.1 holds no replica it could promote once rfr-test-1 is gone"},
 			message: "Holding rfr-test-1: sentinel 10.0.1.1 holds no replica it could promote once rfr-test-1 is gone",
 		},
 		{
-			name:    "a Sentinel cannot be asked",
-			err:     errors.New("asking sentinel 10.0.1.1 what it could promote: read tcp 10.0.0.9:41234->10.0.1.1:26379: i/o timeout"),
-			message: "Holding rfr-test-1: the operator could not ask the Sentinels what they could promote",
+			name: "a Sentinel does not say",
+			err: &rfservice.SentinelHold{
+				Reason: "sentinel 10.0.1.1 did not say which replica it could promote",
+				Err:    errors.New("read tcp 10.0.0.9:41234->10.0.1.1:26379: i/o timeout"),
+			},
+			message: "Holding rfr-test-1: sentinel 10.0.1.1 did not say which replica it could promote",
+		},
+		{
+			name:    "the pods cannot be read",
+			err:     errors.New("Get \"https://10.96.0.1:443/api/v1/namespaces/redis/pods\": dial tcp 10.96.0.1:443: i/o timeout"),
+			message: "Holding rfr-test-1: the operator could not get the pod addresses for the Sentinel check",
 		},
 	}
 

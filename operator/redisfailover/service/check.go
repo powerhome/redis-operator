@@ -240,21 +240,32 @@ func (r *RedisFailoverChecker) CheckSentinelQuorum(rFailover *redisfailoverv1.Re
 	}
 }
 
-// SentinelRefusal is the answer that the Sentinels could not carry out a
-// failover. Its reason names a Sentinel and reads the same on each pass, so a
-// status message can carry it. An error of another type means the operator
-// could not ask, and its text can change on each pass.
-type SentinelRefusal struct {
+// SentinelHold says which Sentinel holds a replacement back. Reason names the
+// Sentinel and reads the same on each pass, so a status message can carry it.
+// Err is the error that caused the hold, if any. Its text can change on each
+// pass, for example with the local port of a timed-out connection.
+//
+// An error of another type comes from reading pods in Kubernetes, before any
+// Sentinel was asked.
+type SentinelHold struct {
 	Reason string
+	Err    error
 }
 
-func (e *SentinelRefusal) Error() string {
-	return e.Reason
+func (e *SentinelHold) Error() string {
+	if e.Err == nil {
+		return e.Reason
+	}
+	return e.Reason + ": " + e.Err.Error()
+}
+
+func (e *SentinelHold) Unwrap() error {
+	return e.Err
 }
 
 // CheckSentinelsCanFailover reports whether every Sentinel holds a replica it
 // could promote, which is what taking the master away asks them to do. It
-// returns a *SentinelRefusal when one does not.
+// returns a *SentinelHold when a Sentinel does not hold one, or does not say.
 //
 // A Sentinel learns replicas by reading the master's replica list, and both
 // SENTINEL REMOVE and SENTINEL RESET discard what it learned. Until it has read
@@ -277,20 +288,20 @@ func (r *RedisFailoverChecker) CheckSentinelsCanFailover(rf *redisfailoverv1.Red
 		return err
 	}
 	if len(sentinels) == 0 {
-		return &SentinelRefusal{Reason: "no sentinel is running to fail over"}
+		return &SentinelHold{Reason: "no sentinel is running to fail over"}
 	}
 
 	port := rf.Spec.Sentinel.Port.ToString()
 	for _, sip := range sentinels {
 		up, err := r.redisClient.ReplicasUp(sip, port, leaving)
 		if err != nil {
-			return fmt.Errorf("asking sentinel %s what it could promote: %w", sip, err)
+			return &SentinelHold{Reason: fmt.Sprintf("sentinel %s did not say which replica it could promote", sip), Err: err}
 		}
 		if up == 0 {
 			if podBeingReplaced == "" {
-				return &SentinelRefusal{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote", sip)}
+				return &SentinelHold{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote", sip)}
 			}
-			return &SentinelRefusal{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote once %s is gone", sip, podBeingReplaced)}
+			return &SentinelHold{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote once %s is gone", sip, podBeingReplaced)}
 		}
 	}
 	return nil
