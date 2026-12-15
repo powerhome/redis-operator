@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/log"
@@ -138,6 +140,25 @@ func TestAFailedStatusWriteDoesNotStopThePass(t *testing.T) {
 			client.AssertNumberOfCalls(t, "UpdateStatus", 1)
 		})
 	}
+}
+
+// A conflict means that the pass holds an older object than the API server,
+// and its spec can be older too. The pass stops before it applies anything.
+func TestAConflictOnTheNewGenerationStopsThePass(t *testing.T) {
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(nil, apierrors.NewConflict(
+		schema.GroupResource{Group: "databases.spotahome.com", Resource: "redisfailovers"},
+		"counted", errors.New("the object has been modified")))
+	client.On("EnsureRedisService", mock.Anything, mock.Anything, mock.Anything).Return(errors.New("the pass reached Ensure"))
+	handler := NewRedisFailoverHandler(Config{}, client, &mRFService.RedisFailoverCheck{}, nil, nil, metrics.Dummy, log.Dummy)
+	rf := failoverWithCounts(3, 3)
+	rf.Generation = 4
+	rf.Status.ObservedGeneration = 3
+
+	err := handler.Handle(context.TODO(), rf)
+
+	assert.True(t, apierrors.IsConflict(err), "got %v", err)
+	client.AssertNotCalled(t, "EnsureRedisService", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestReportReconcilingRecordsTheFirstGeneration(t *testing.T) {
@@ -369,6 +390,26 @@ func TestSetConditionsLogsNothingWhenTheWriteFails(t *testing.T) {
 
 	assert.Empty(logger.info)
 	assert.Empty(logger.warn)
+}
+
+// A write that fails leaves the change out of the cached object. The next
+// pass finds the change not written, and writes and logs it.
+func TestSetConditionsWritesAndLogsAgainAfterAFailedWrite(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Once().Return(nil, errors.New("the server was unable to return a response in the time allotted"))
+	client.On("UpdateStatus", mock.Anything).Once().Return(&redisfailoverv1.RedisFailover{}, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+	rf := failoverAtGeneration(1)
+
+	assert.Error(handler.setConditions(rf, masterKnown(rf, 1)))
+	assert.Nil(rf.Status.Condition(redisfailoverv1.ConditionMasterKnown))
+
+	assert.NoError(handler.setConditions(rf, masterKnown(rf, 1)))
+	assert.NotNil(rf.Status.Condition(redisfailoverv1.ConditionMasterKnown))
+	assert.Equal([]string{"MasterKnown is True (Found): The operator found the master"}, logger.info)
+	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
 }
 
 // A new generation moves the observed generation of a condition, but the

@@ -66,12 +66,20 @@ func (r *RedisFailoverHandler) Handle(_ context.Context, obj runtime.Object) err
 		return fmt.Errorf("can't handle the received object: not a redisfailover")
 	}
 
-	// A status write that fails does not stop the pass. Healing does not
+	// A conflict means that this object is older than the API server's, and
+	// its spec can be older too. The pass stops, and the event that carries
+	// the newer object starts the next one.
+	//
+	// Any other failed status write does not stop the pass. Healing does not
 	// depend on the status, and the next pass writes the change again,
 	// because the cached object takes a status only after a write succeeds.
 	// While the write fails, observedGeneration stays behind, so krane waits.
 	if err := r.reportReconciling(rf); err != nil {
 		r.logger.Errorf("Error attempting to update RedisFailover Status: %s", err)
+		if apierrors.IsConflict(err) {
+			r.mClient.SetClusterError(rf.Namespace, rf.Name)
+			return err
+		}
 	}
 
 	if err := rf.Validate(); err != nil {
@@ -160,7 +168,9 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 // state between changes, so a line on each pass would add nothing. It goes
 // out only after the write succeeds. A pass that starts from an older copy of
 // the RedisFailover loses its write to a conflict, and the change it saw was
-// already logged.
+// already logged. A write that the API server commits but reports as failed,
+// for example after a timeout, reaches the status through the watch event,
+// and its change is not logged.
 func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, conditions ...redisfailoverv1.Condition) error {
 	return r.writeConditions(rf, *rf.Status.DeepCopy(), conditions...)
 }
