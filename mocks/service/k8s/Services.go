@@ -7,14 +7,14 @@ package mocks
 import (
 	"context"
 
-	v15 "github.com/spotahome/redis-operator/api/redisfailover/v1"
+	v14 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	mock "github.com/stretchr/testify/mock"
 	v10 "k8s.io/api/apps/v1"
 	"k8s.io/api/core/v1"
 	v11 "k8s.io/api/networking/v1"
 	v12 "k8s.io/api/policy/v1"
 	v13 "k8s.io/api/rbac/v1"
-	v14 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	v15 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 )
 
@@ -2063,6 +2063,74 @@ func (_c *Services_GetPodDisruptionBudget_Call) RunAndReturn(run func(namespace 
 	return _c
 }
 
+// GetRedisFailover provides a mock function for the type Services
+func (_mock *Services) GetRedisFailover(namespace string, name string) (*v14.RedisFailover, error) {
+	ret := _mock.Called(namespace, name)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetRedisFailover")
+	}
+
+	var r0 *v14.RedisFailover
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, string) (*v14.RedisFailover, error)); ok {
+		return returnFunc(namespace, name)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, string) *v14.RedisFailover); ok {
+		r0 = returnFunc(namespace, name)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*v14.RedisFailover)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, string) error); ok {
+		r1 = returnFunc(namespace, name)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Services_GetRedisFailover_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetRedisFailover'
+type Services_GetRedisFailover_Call struct {
+	*mock.Call
+}
+
+// GetRedisFailover is a helper method to define mock.On call
+//   - namespace string
+//   - name string
+func (_e *Services_Expecter) GetRedisFailover(namespace any, name any) *Services_GetRedisFailover_Call {
+	return &Services_GetRedisFailover_Call{Call: _e.mock.On("GetRedisFailover", namespace, name)}
+}
+
+func (_c *Services_GetRedisFailover_Call) Run(run func(namespace string, name string)) *Services_GetRedisFailover_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *Services_GetRedisFailover_Call) Return(redisFailover *v14.RedisFailover, err error) *Services_GetRedisFailover_Call {
+	_c.Call.Return(redisFailover, err)
+	return _c
+}
+
+func (_c *Services_GetRedisFailover_Call) RunAndReturn(run func(namespace string, name string) (*v14.RedisFailover, error)) *Services_GetRedisFailover_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetRole provides a mock function for the type Services
 func (_mock *Services) GetRole(namespace string, name string) (*v13.Role, error) {
 	ret := _mock.Called(namespace, name)
@@ -2658,26 +2726,26 @@ func (_c *Services_ListPods_Call) RunAndReturn(run func(namespace string) (*v1.P
 }
 
 // ListRedisFailovers provides a mock function for the type Services
-func (_mock *Services) ListRedisFailovers(ctx context.Context, namespace string, opts v14.ListOptions) (*v15.RedisFailoverList, error) {
+func (_mock *Services) ListRedisFailovers(ctx context.Context, namespace string, opts v15.ListOptions) (*v14.RedisFailoverList, error) {
 	ret := _mock.Called(ctx, namespace, opts)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ListRedisFailovers")
 	}
 
-	var r0 *v15.RedisFailoverList
+	var r0 *v14.RedisFailoverList
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v14.ListOptions) (*v15.RedisFailoverList, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v15.ListOptions) (*v14.RedisFailoverList, error)); ok {
 		return returnFunc(ctx, namespace, opts)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v14.ListOptions) *v15.RedisFailoverList); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v15.ListOptions) *v14.RedisFailoverList); ok {
 		r0 = returnFunc(ctx, namespace, opts)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*v15.RedisFailoverList)
+			r0 = ret.Get(0).(*v14.RedisFailoverList)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, v14.ListOptions) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, v15.ListOptions) error); ok {
 		r1 = returnFunc(ctx, namespace, opts)
 	} else {
 		r1 = ret.Error(1)
@@ -2693,12 +2761,12 @@ type Services_ListRedisFailovers_Call struct {
 // ListRedisFailovers is a helper method to define mock.On call
 //   - ctx context.Context
 //   - namespace string
-//   - opts v14.ListOptions
+//   - opts v15.ListOptions
 func (_e *Services_Expecter) ListRedisFailovers(ctx any, namespace any, opts any) *Services_ListRedisFailovers_Call {
 	return &Services_ListRedisFailovers_Call{Call: _e.mock.On("ListRedisFailovers", ctx, namespace, opts)}
 }
 
-func (_c *Services_ListRedisFailovers_Call) Run(run func(ctx context.Context, namespace string, opts v14.ListOptions)) *Services_ListRedisFailovers_Call {
+func (_c *Services_ListRedisFailovers_Call) Run(run func(ctx context.Context, namespace string, opts v15.ListOptions)) *Services_ListRedisFailovers_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -2708,9 +2776,9 @@ func (_c *Services_ListRedisFailovers_Call) Run(run func(ctx context.Context, na
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
-		var arg2 v14.ListOptions
+		var arg2 v15.ListOptions
 		if args[2] != nil {
-			arg2 = args[2].(v14.ListOptions)
+			arg2 = args[2].(v15.ListOptions)
 		}
 		run(
 			arg0,
@@ -2721,12 +2789,12 @@ func (_c *Services_ListRedisFailovers_Call) Run(run func(ctx context.Context, na
 	return _c
 }
 
-func (_c *Services_ListRedisFailovers_Call) Return(redisFailoverList *v15.RedisFailoverList, err error) *Services_ListRedisFailovers_Call {
+func (_c *Services_ListRedisFailovers_Call) Return(redisFailoverList *v14.RedisFailoverList, err error) *Services_ListRedisFailovers_Call {
 	_c.Call.Return(redisFailoverList, err)
 	return _c
 }
 
-func (_c *Services_ListRedisFailovers_Call) RunAndReturn(run func(ctx context.Context, namespace string, opts v14.ListOptions) (*v15.RedisFailoverList, error)) *Services_ListRedisFailovers_Call {
+func (_c *Services_ListRedisFailovers_Call) RunAndReturn(run func(ctx context.Context, namespace string, opts v15.ListOptions) (*v14.RedisFailoverList, error)) *Services_ListRedisFailovers_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -3500,7 +3568,7 @@ func (_c *Services_UpdateStatefulSet_Call) RunAndReturn(run func(namespace strin
 }
 
 // WatchRedisFailovers provides a mock function for the type Services
-func (_mock *Services) WatchRedisFailovers(ctx context.Context, namespace string, opts v14.ListOptions) (watch.Interface, error) {
+func (_mock *Services) WatchRedisFailovers(ctx context.Context, namespace string, opts v15.ListOptions) (watch.Interface, error) {
 	ret := _mock.Called(ctx, namespace, opts)
 
 	if len(ret) == 0 {
@@ -3509,17 +3577,17 @@ func (_mock *Services) WatchRedisFailovers(ctx context.Context, namespace string
 
 	var r0 watch.Interface
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v14.ListOptions) (watch.Interface, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v15.ListOptions) (watch.Interface, error)); ok {
 		return returnFunc(ctx, namespace, opts)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v14.ListOptions) watch.Interface); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, v15.ListOptions) watch.Interface); ok {
 		r0 = returnFunc(ctx, namespace, opts)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(watch.Interface)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, v14.ListOptions) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, v15.ListOptions) error); ok {
 		r1 = returnFunc(ctx, namespace, opts)
 	} else {
 		r1 = ret.Error(1)
@@ -3535,12 +3603,12 @@ type Services_WatchRedisFailovers_Call struct {
 // WatchRedisFailovers is a helper method to define mock.On call
 //   - ctx context.Context
 //   - namespace string
-//   - opts v14.ListOptions
+//   - opts v15.ListOptions
 func (_e *Services_Expecter) WatchRedisFailovers(ctx any, namespace any, opts any) *Services_WatchRedisFailovers_Call {
 	return &Services_WatchRedisFailovers_Call{Call: _e.mock.On("WatchRedisFailovers", ctx, namespace, opts)}
 }
 
-func (_c *Services_WatchRedisFailovers_Call) Run(run func(ctx context.Context, namespace string, opts v14.ListOptions)) *Services_WatchRedisFailovers_Call {
+func (_c *Services_WatchRedisFailovers_Call) Run(run func(ctx context.Context, namespace string, opts v15.ListOptions)) *Services_WatchRedisFailovers_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -3550,9 +3618,9 @@ func (_c *Services_WatchRedisFailovers_Call) Run(run func(ctx context.Context, n
 		if args[1] != nil {
 			arg1 = args[1].(string)
 		}
-		var arg2 v14.ListOptions
+		var arg2 v15.ListOptions
 		if args[2] != nil {
-			arg2 = args[2].(v14.ListOptions)
+			arg2 = args[2].(v15.ListOptions)
 		}
 		run(
 			arg0,
@@ -3568,32 +3636,32 @@ func (_c *Services_WatchRedisFailovers_Call) Return(interfaceParam watch.Interfa
 	return _c
 }
 
-func (_c *Services_WatchRedisFailovers_Call) RunAndReturn(run func(ctx context.Context, namespace string, opts v14.ListOptions) (watch.Interface, error)) *Services_WatchRedisFailovers_Call {
+func (_c *Services_WatchRedisFailovers_Call) RunAndReturn(run func(ctx context.Context, namespace string, opts v15.ListOptions) (watch.Interface, error)) *Services_WatchRedisFailovers_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // WriteStatus provides a mock function for the type Services
-func (_mock *Services) WriteStatus(redisfailover *v15.RedisFailover) (*v15.RedisFailover, error) {
+func (_mock *Services) WriteStatus(redisfailover *v14.RedisFailover) (*v14.RedisFailover, error) {
 	ret := _mock.Called(redisfailover)
 
 	if len(ret) == 0 {
 		panic("no return value specified for WriteStatus")
 	}
 
-	var r0 *v15.RedisFailover
+	var r0 *v14.RedisFailover
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(*v15.RedisFailover) (*v15.RedisFailover, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(*v14.RedisFailover) (*v14.RedisFailover, error)); ok {
 		return returnFunc(redisfailover)
 	}
-	if returnFunc, ok := ret.Get(0).(func(*v15.RedisFailover) *v15.RedisFailover); ok {
+	if returnFunc, ok := ret.Get(0).(func(*v14.RedisFailover) *v14.RedisFailover); ok {
 		r0 = returnFunc(redisfailover)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*v15.RedisFailover)
+			r0 = ret.Get(0).(*v14.RedisFailover)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(*v15.RedisFailover) error); ok {
+	if returnFunc, ok := ret.Get(1).(func(*v14.RedisFailover) error); ok {
 		r1 = returnFunc(redisfailover)
 	} else {
 		r1 = ret.Error(1)
@@ -3607,16 +3675,16 @@ type Services_WriteStatus_Call struct {
 }
 
 // WriteStatus is a helper method to define mock.On call
-//   - redisfailover *v15.RedisFailover
+//   - redisfailover *v14.RedisFailover
 func (_e *Services_Expecter) WriteStatus(redisfailover any) *Services_WriteStatus_Call {
 	return &Services_WriteStatus_Call{Call: _e.mock.On("WriteStatus", redisfailover)}
 }
 
-func (_c *Services_WriteStatus_Call) Run(run func(redisfailover *v15.RedisFailover)) *Services_WriteStatus_Call {
+func (_c *Services_WriteStatus_Call) Run(run func(redisfailover *v14.RedisFailover)) *Services_WriteStatus_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *v15.RedisFailover
+		var arg0 *v14.RedisFailover
 		if args[0] != nil {
-			arg0 = args[0].(*v15.RedisFailover)
+			arg0 = args[0].(*v14.RedisFailover)
 		}
 		run(
 			arg0,
@@ -3625,12 +3693,12 @@ func (_c *Services_WriteStatus_Call) Run(run func(redisfailover *v15.RedisFailov
 	return _c
 }
 
-func (_c *Services_WriteStatus_Call) Return(redisFailover *v15.RedisFailover, err error) *Services_WriteStatus_Call {
+func (_c *Services_WriteStatus_Call) Return(redisFailover *v14.RedisFailover, err error) *Services_WriteStatus_Call {
 	_c.Call.Return(redisFailover, err)
 	return _c
 }
 
-func (_c *Services_WriteStatus_Call) RunAndReturn(run func(redisfailover *v15.RedisFailover) (*v15.RedisFailover, error)) *Services_WriteStatus_Call {
+func (_c *Services_WriteStatus_Call) RunAndReturn(run func(redisfailover *v14.RedisFailover) (*v14.RedisFailover, error)) *Services_WriteStatus_Call {
 	_c.Call.Return(run)
 	return _c
 }

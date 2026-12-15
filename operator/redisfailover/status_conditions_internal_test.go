@@ -412,6 +412,113 @@ func TestSetConditionsWritesAndLogsAgainAfterAFailedWrite(t *testing.T) {
 	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
 }
 
+func conflictError() error {
+	return apierrors.NewConflict(
+		schema.GroupResource{Group: "databases.spotahome.com", Resource: "redisfailovers"},
+		"status", errors.New("the object has been modified"))
+}
+
+func replacingTheMaster() redisfailoverv1.Condition {
+	return redisfailoverv1.Condition{
+		Type:               redisfailoverv1.ConditionRedisUpdated,
+		Status:             redisfailoverv1.ConditionFalse,
+		ObservedGeneration: 1,
+		Reason:             redisfailoverv1.ReasonInProgress,
+		Message:            "Replacing the master rfr-redis-0",
+	}
+}
+
+// The pass holds a version from before the operator's own last write: the
+// API server already has Ready True, and the pass does not. Its write loses a
+// conflict. It reads the RedisFailover again and writes once more, keeps
+// Ready True, and logs the change once.
+func TestAConditionWriteThatLosesAConflictIsWrittenAgainstTheServerStatus(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	rf := failoverAtGeneration(1)
+	rf.ResourceVersion = "7"
+	latest := rf.DeepCopy()
+	latest.ResourceVersion = "8"
+	latest.Status.SetCondition(redisfailoverv1.Condition{
+		Type: redisfailoverv1.ConditionReady, Status: redisfailoverv1.ConditionTrue, ObservedGeneration: 1,
+		Reason: redisfailoverv1.ReasonRunning, Message: "All pods are Running",
+	}, metav1.Now())
+
+	var sent *redisfailoverv1.RedisFailover
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Once().Return(nil, conflictError())
+	client.On("UpdateStatus", mock.Anything).Once().Run(func(args mock.Arguments) {
+		sent = args.Get(0).(*redisfailoverv1.RedisFailover).DeepCopy()
+	}).Return(&redisfailoverv1.RedisFailover{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "9"}}, nil)
+	client.On("GetRedisFailover", "testns", "status").Once().Return(latest, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+
+	assert.NoError(handler.setConditions(rf, replacingTheMaster()))
+
+	require.NotNil(t, sent)
+	assert.Equal("8", sent.ResourceVersion)
+	assert.NotNil(sent.Status.Condition(redisfailoverv1.ConditionReady), "the retry undid the write the pass was missing")
+	assert.Equal(redisfailoverv1.ReasonInProgress, sent.Status.Condition(redisfailoverv1.ConditionRedisUpdated).Reason)
+	assert.Equal([]string{"RedisUpdated is False (InProgress): Replacing the master rfr-redis-0"}, logger.warn)
+	assert.Equal("9", rf.ResourceVersion)
+}
+
+// A second conflict ends the attempt. The change is neither written nor
+// logged, and the next pass finds it missing.
+func TestAConditionWriteGivesUpAfterASecondConflict(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	rf := failoverAtGeneration(1)
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Return(nil, conflictError())
+	client.On("GetRedisFailover", "testns", "status").Return(rf.DeepCopy(), nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+
+	assert.True(apierrors.IsConflict(handler.setConditions(rf, replacingTheMaster())))
+
+	assert.Empty(logger.warn)
+	assert.Nil(rf.Status.Condition(redisfailoverv1.ConditionRedisUpdated))
+	client.AssertNumberOfCalls(t, "UpdateStatus", 2)
+	client.AssertNumberOfCalls(t, "GetRedisFailover", 1)
+}
+
+// When the API server already holds the answer, the retry writes nothing and
+// logs nothing: the write that put it there logged it.
+func TestAConditionAlreadyOnTheServerIsNotWrittenAgain(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	rf := failoverAtGeneration(1)
+	latest := rf.DeepCopy()
+	latest.Status.SetCondition(replacingTheMaster(), metav1.Now())
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Once().Return(nil, conflictError())
+	client.On("GetRedisFailover", "testns", "status").Once().Return(latest, nil)
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+
+	assert.NoError(handler.setConditions(rf, replacingTheMaster()))
+
+	assert.Empty(logger.warn)
+	client.AssertNumberOfCalls(t, "UpdateStatus", 1)
+}
+
+// A failed read after a conflict returns the error, and changes nothing.
+func TestAConditionWriteReturnsAFailedRead(t *testing.T) {
+	assert := assert.New(t)
+	logger := &recordingLogger{}
+	rf := failoverAtGeneration(1)
+	rf.ResourceVersion = "7"
+	client := &mRFService.RedisFailoverClient{}
+	client.On("UpdateStatus", mock.Anything).Once().Return(nil, conflictError())
+	client.On("GetRedisFailover", "testns", "status").Once().Return(nil, errors.New("the server is currently unable to handle the request"))
+	handler := NewRedisFailoverHandler(Config{ConditionsKeepReason: true}, client, nil, nil, nil, metrics.Dummy, logger)
+
+	assert.EqualError(handler.setConditions(rf, replacingTheMaster()), "the server is currently unable to handle the request")
+
+	assert.Empty(logger.warn)
+	assert.Equal("7", rf.ResourceVersion)
+	assert.Nil(rf.Status.Condition(redisfailoverv1.ConditionRedisUpdated))
+}
+
 // A new generation moves the observed generation of a condition, but the
 // answer is the same, so nothing is logged.
 func TestSetConditionsLogsNoNewGeneration(t *testing.T) {

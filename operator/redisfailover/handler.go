@@ -154,9 +154,7 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 	if (r.reported(rf, ready) && r.reported(rf, master)) || !r.rfChecker.IsClusterRunning(rf) {
 		return nil
 	}
-	status := *rf.Status.DeepCopy()
-	status.ObservedGeneration = generation
-	return r.writeConditions(rf, status, ready, master)
+	return r.writeConditions(rf, true, ready, master)
 }
 
 // setConditions records each condition as the current answer to its
@@ -166,19 +164,59 @@ func (r *RedisFailoverHandler) reportRunning(rf *redisfailoverv1.RedisFailover) 
 // The log line goes out once for each change: at Warn when a condition goes
 // False, and at Info otherwise. The status and its transition times hold the
 // state between changes, so a line on each pass would add nothing. It goes
-// out only after the write succeeds. A pass that starts from an older copy of
-// the RedisFailover loses its write to a conflict, and the change it saw was
-// already logged. A write that the API server commits but reports as failed,
-// for example after a timeout, reaches the status through the watch event,
-// and its change is not logged.
+// out only after the write succeeds. A write that the API server commits but
+// reports as failed, for example after a timeout, reaches the status through
+// the watch event, and its change is not logged.
 func (r *RedisFailoverHandler) setConditions(rf *redisfailoverv1.RedisFailover, conditions ...redisfailoverv1.Condition) error {
-	return r.writeConditions(rf, *rf.Status.DeepCopy(), conditions...)
+	return r.writeConditions(rf, false, conditions...)
 }
 
-// writeConditions sets the conditions on status, a copy of the status of rf,
-// and writes it when anything changed.
-func (r *RedisFailoverHandler) writeConditions(rf *redisfailoverv1.RedisFailover, status redisfailoverv1.RedisFailoverStatus, conditions ...redisfailoverv1.Condition) error {
+// writeConditions writes the conditions, and with observeGeneration also the
+// generation of rf as the observed generation. When the write loses a
+// conflict, it reads the RedisFailover from the API server and tries once
+// more against that status.
+//
+// A conflict here usually means that rf is behind a write this operator made
+// itself. A pass that writes twice gets a watch event for its first write
+// while it runs. That event replaces the object in the cache, so the second
+// write goes into an object the cache no longer holds. The next pass can
+// start before the event for the second write arrives, and its write then
+// carries the older version. Without the retry, that write and its log line
+// are lost. During a roll the next pass has a new answer, so the change is
+// never written. The retry compares against the status the API server holds,
+// so it does not undo the write that rf is missing.
+func (r *RedisFailoverHandler) writeConditions(rf *redisfailoverv1.RedisFailover, observeGeneration bool, conditions ...redisfailoverv1.Condition) error {
+	err := r.tryConditions(rf, observeGeneration, conditions)
+	if !apierrors.IsConflict(err) {
+		return err
+	}
+	if err := r.refresh(rf); err != nil {
+		return err
+	}
+	return r.tryConditions(rf, observeGeneration, conditions)
+}
+
+// refresh puts the status and version that the API server holds for rf into
+// rf. The spec and generation stay as the pass found them, because the pass
+// acted on them.
+func (r *RedisFailoverHandler) refresh(rf *redisfailoverv1.RedisFailover) error {
+	latest, err := r.rfService.GetRedisFailover(rf.Namespace, rf.Name)
+	if err != nil {
+		return err
+	}
+	rf.Status = latest.Status
+	rf.ResourceVersion = latest.ResourceVersion
+	return nil
+}
+
+// tryConditions sets the conditions on a copy of the status of rf, and writes
+// it when anything changed.
+func (r *RedisFailoverHandler) tryConditions(rf *redisfailoverv1.RedisFailover, observeGeneration bool, conditions []redisfailoverv1.Condition) error {
 	now := metav1.Now()
+	status := *rf.Status.DeepCopy()
+	if observeGeneration {
+		status.ObservedGeneration = rf.GetObjectMeta().GetGeneration()
+	}
 	write := status.HasStaleConditions() || status.ObservedGeneration != rf.Status.ObservedGeneration
 	var changes []redisfailoverv1.Condition
 	for _, c := range conditions {
