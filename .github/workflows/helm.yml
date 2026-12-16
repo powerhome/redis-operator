@@ -48,7 +48,7 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.22.1
+          version: v3.22.2
 
       # A `chart-v*` tag is only a trigger; make sure it names the version the
       # chart actually declares, so tagging chart-v4.7.0 on a 4.6.0 chart fails
