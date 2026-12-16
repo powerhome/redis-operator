@@ -1309,6 +1309,74 @@ func (_c *RedisFailoverClient_EnsureSentinelStatefulSet_Call) RunAndReturn(run f
 	return _c
 }
 
+// GetRedisFailover provides a mock function for the type RedisFailoverClient
+func (_mock *RedisFailoverClient) GetRedisFailover(namespace string, name string) (*v1.RedisFailover, error) {
+	ret := _mock.Called(namespace, name)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetRedisFailover")
+	}
+
+	var r0 *v1.RedisFailover
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, string) (*v1.RedisFailover, error)); ok {
+		return returnFunc(namespace, name)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, string) *v1.RedisFailover); ok {
+		r0 = returnFunc(namespace, name)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*v1.RedisFailover)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, string) error); ok {
+		r1 = returnFunc(namespace, name)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RedisFailoverClient_GetRedisFailover_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetRedisFailover'
+type RedisFailoverClient_GetRedisFailover_Call struct {
+	*mock.Call
+}
+
+// GetRedisFailover is a helper method to define mock.On call
+//   - namespace string
+//   - name string
+func (_e *RedisFailoverClient_Expecter) GetRedisFailover(namespace any, name any) *RedisFailoverClient_GetRedisFailover_Call {
+	return &RedisFailoverClient_GetRedisFailover_Call{Call: _e.mock.On("GetRedisFailover", namespace, name)}
+}
+
+func (_c *RedisFailoverClient_GetRedisFailover_Call) Run(run func(namespace string, name string)) *RedisFailoverClient_GetRedisFailover_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *RedisFailoverClient_GetRedisFailover_Call) Return(redisFailover *v1.RedisFailover, err error) *RedisFailoverClient_GetRedisFailover_Call {
+	_c.Call.Return(redisFailover, err)
+	return _c
+}
+
+func (_c *RedisFailoverClient_GetRedisFailover_Call) RunAndReturn(run func(namespace string, name string) (*v1.RedisFailover, error)) *RedisFailoverClient_GetRedisFailover_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateStatus provides a mock function for the type RedisFailoverClient
 func (_mock *RedisFailoverClient) UpdateStatus(rFailover *v1.RedisFailover) (*v1.RedisFailover, error) {
 	ret := _mock.Called(rFailover)

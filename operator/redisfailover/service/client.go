@@ -42,6 +42,7 @@ type RedisFailoverClient interface {
 	DestroyHaproxyMasterResources(rFailover *redisfailoverv1.RedisFailover) error
 	DestroySentinelResources(rFailover *redisfailoverv1.RedisFailover) error
 	UpdateStatus(rFailover *redisfailoverv1.RedisFailover) (*redisfailoverv1.RedisFailover, error)
+	GetRedisFailover(namespace, name string) (*redisfailoverv1.RedisFailover, error)
 
 	DestroydOrphanedRedisNetworkPolicy(rFailover *redisfailoverv1.RedisFailover) error
 	DestroyOrphanedRedisSlaveHaProxy(rFailover *redisfailoverv1.RedisFailover) error
@@ -554,6 +555,12 @@ func (r *RedisFailoverKubeClient) setEnsureOperationMetrics(objectNamespace stri
 		r.metricsClient.RecordEnsureOperation(objectNamespace, objectName, objectKind, ownerName, metrics.FAIL)
 	}
 	r.metricsClient.RecordEnsureOperation(objectNamespace, objectName, objectKind, ownerName, metrics.SUCCESS)
+}
+
+// GetRedisFailover reads the redisfailover from the API server, so that a
+// status write that lost a conflict can start again from its current status.
+func (r *RedisFailoverKubeClient) GetRedisFailover(namespace, name string) (*redisfailoverv1.RedisFailover, error) {
+	return r.K8SService.GetRedisFailover(namespace, name)
 }
 
 func (r *RedisFailoverKubeClient) UpdateStatus(rf *redisfailoverv1.RedisFailover) (*redisfailoverv1.RedisFailover, error) {

@@ -79,12 +79,14 @@ hide one of the two.
 The condition is always written, so an empty value means only that the operator
 has not reported yet.
 
-**The operator tells a sync that moves from one that cannot finish, with no
-state of its own.** Redis 8.2 and later report `master_current_sync_attempts`,
+**The operator reports a stalled sync with no state of its own.** Redis 8.2 and later report `master_current_sync_attempts`,
 the number of sync attempts since the link was last up. The operator reads it
 from the `INFO replication` reply it already gets. With the link down, 3 or more
-attempts is `Stalled`. So is a transfer that has stopped moving, from
-`master_sync_last_io_seconds_ago`. Otherwise the hold is `Syncing`. On older
+attempts is `Stalled`. A transfer that stops moving reaches that count too:
+Redis cancels it after `repl-timeout` and connects again. Otherwise the hold is
+`Syncing`. A healthy full sync that starts after failed attempts is also
+`Stalled` until it finishes. While a transfer runs, `INFO` shows nothing that
+tells it from a transfer that fails when the replica loads the RDB. On older
 Redis versions the counter does not exist, and the operator reports `Syncing`
 with a message that says it cannot tell.
 
@@ -116,7 +118,7 @@ that a condition changed.
 ## Consequences
 
 **A held update is visible.** In the case above, `RedisUpdated` would have gone
-`False` with reason `Stalled`, named both pods and given the number of attempts.
+`False` with reason `Stalled` and named both pods.
 `lastTransitionTime` shows when the hold began, and a stalled gauge can page.
 
 **Deploys still do not wait for an update.** A stalled update reaches people

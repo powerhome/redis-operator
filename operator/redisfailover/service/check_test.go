@@ -1546,6 +1546,8 @@ func TestCheckSentinelsCanFailover(t *testing.T) {
 		replicasUp  map[string]int32
 		askingFails bool
 		errExpected bool
+		// A hold names the Sentinel, and its reason reads the same on each pass.
+		held bool
 	}{
 		{
 			name:       "every sentinel holds one",
@@ -1555,16 +1557,19 @@ func TestCheckSentinelsCanFailover(t *testing.T) {
 			name:        "one holds none",
 			replicasUp:  map[string]int32{"0.0.0.0": 1, "1.1.1.1": 0},
 			errExpected: true,
+			held:        true,
 		},
 		{
 			name:        "none holds any",
 			replicasUp:  map[string]int32{"0.0.0.0": 0, "1.1.1.1": 0},
 			errExpected: true,
+			held:        true,
 		},
 		{
-			name:        "one cannot be asked",
+			name:        "one does not say",
 			askingFails: true,
 			errExpected: true,
+			held:        true,
 		},
 	}
 
@@ -1595,6 +1600,13 @@ func TestCheckSentinelsCanFailover(t *testing.T) {
 			} else {
 				assert.NoError(err)
 			}
+			var hold *rfservice.SentinelHold
+			assert.Equal(test.held, errors.As(err, &hold))
+			if test.askingFails {
+				// The reason stays the same on each pass. The error keeps the cause.
+				assert.Equal("sentinel 0.0.0.0 did not say which replica it could promote", hold.Reason)
+				assert.ErrorContains(err, "connection refused")
+			}
 		})
 	}
 }
@@ -1611,7 +1623,8 @@ func TestCheckSentinelsCanFailoverWithNoSentinels(t *testing.T) {
 
 	checker := rfservice.NewRedisFailoverChecker(ms, &mRedisService.Client{}, log.DummyLogger{}, metrics.Dummy)
 
-	assert.Error(checker.CheckSentinelsCanFailover(rf, ""))
+	var hold *rfservice.SentinelHold
+	assert.ErrorAs(checker.CheckSentinelsCanFailover(rf, ""), &hold)
 }
 
 // The caller holds a pod name and a Sentinel holds an address, so the name has
@@ -1690,4 +1703,24 @@ func TestCheckSentinelsCanFailoverExcludesThePodBeingReplaced(t *testing.T) {
 			mr.AssertExpectations(t)
 		})
 	}
+}
+
+func TestGetRedisesAddressesNamesOnlyRunningPods(t *testing.T) {
+	rf := generateRF()
+	gone := metav1.Now()
+	pods := &corev1.PodList{
+		Items: []corev1.Pod{
+			{ObjectMeta: metav1.ObjectMeta{Name: "rfr-test-0"}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.1"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "rfr-test-1"}, Status: corev1.PodStatus{Phase: corev1.PodPending, PodIP: "10.0.0.2"}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "rfr-test-2", DeletionTimestamp: &gone}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.3"}},
+		},
+	}
+	ms := &mK8SService.Services{}
+	ms.On("GetStatefulSetPods", namespace, rfservice.GetRedisName(rf)).Once().Return(pods, nil)
+
+	checker := rfservice.NewRedisFailoverChecker(ms, &mRedisService.Client{}, log.DummyLogger{}, metrics.Dummy)
+	addresses, err := checker.GetRedisesAddresses(rf)
+
+	assert.NoError(t, err)
+	assert.Equal(t, map[string]string{"rfr-test-0": "10.0.0.1"}, addresses)
 }

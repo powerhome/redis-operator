@@ -822,6 +822,78 @@ func (_c *Client_MonitorRedisWithPort_Call) RunAndReturn(run func(ip string, mon
 	return _c
 }
 
+// ReplicaSync provides a mock function for the type Client
+func (_mock *Client) ReplicaSync(ip string, port string, password string) (redis.ReplicaSync, error) {
+	ret := _mock.Called(ip, port, password)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReplicaSync")
+	}
+
+	var r0 redis.ReplicaSync
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(string, string, string) (redis.ReplicaSync, error)); ok {
+		return returnFunc(ip, port, password)
+	}
+	if returnFunc, ok := ret.Get(0).(func(string, string, string) redis.ReplicaSync); ok {
+		r0 = returnFunc(ip, port, password)
+	} else {
+		r0 = ret.Get(0).(redis.ReplicaSync)
+	}
+	if returnFunc, ok := ret.Get(1).(func(string, string, string) error); ok {
+		r1 = returnFunc(ip, port, password)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Client_ReplicaSync_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReplicaSync'
+type Client_ReplicaSync_Call struct {
+	*mock.Call
+}
+
+// ReplicaSync is a helper method to define mock.On call
+//   - ip string
+//   - port string
+//   - password string
+func (_e *Client_Expecter) ReplicaSync(ip any, port any, password any) *Client_ReplicaSync_Call {
+	return &Client_ReplicaSync_Call{Call: _e.mock.On("ReplicaSync", ip, port, password)}
+}
+
+func (_c *Client_ReplicaSync_Call) Run(run func(ip string, port string, password string)) *Client_ReplicaSync_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *Client_ReplicaSync_Call) Return(replicaSync redis.ReplicaSync, err error) *Client_ReplicaSync_Call {
+	_c.Call.Return(replicaSync, err)
+	return _c
+}
+
+func (_c *Client_ReplicaSync_Call) RunAndReturn(run func(ip string, port string, password string) (redis.ReplicaSync, error)) *Client_ReplicaSync_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ReplicasUp provides a mock function for the type Client
 func (_mock *Client) ReplicasUp(ip string, port string, leaving redis.InstanceAddress) (int32, error) {
 	ret := _mock.Called(ip, port, leaving)
@@ -1199,78 +1271,6 @@ func (_c *Client_SetCustomSentinelConfig_Call) Return(err error) *Client_SetCust
 }
 
 func (_c *Client_SetCustomSentinelConfig_Call) RunAndReturn(run func(ip string, port string, configs []string) error) *Client_SetCustomSentinelConfig_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// SlaveIsReady provides a mock function for the type Client
-func (_mock *Client) SlaveIsReady(ip string, port string, password string) (bool, error) {
-	ret := _mock.Called(ip, port, password)
-
-	if len(ret) == 0 {
-		panic("no return value specified for SlaveIsReady")
-	}
-
-	var r0 bool
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, string, string) (bool, error)); ok {
-		return returnFunc(ip, port, password)
-	}
-	if returnFunc, ok := ret.Get(0).(func(string, string, string) bool); ok {
-		r0 = returnFunc(ip, port, password)
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-	if returnFunc, ok := ret.Get(1).(func(string, string, string) error); ok {
-		r1 = returnFunc(ip, port, password)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// Client_SlaveIsReady_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SlaveIsReady'
-type Client_SlaveIsReady_Call struct {
-	*mock.Call
-}
-
-// SlaveIsReady is a helper method to define mock.On call
-//   - ip string
-//   - port string
-//   - password string
-func (_e *Client_Expecter) SlaveIsReady(ip any, port any, password any) *Client_SlaveIsReady_Call {
-	return &Client_SlaveIsReady_Call{Call: _e.mock.On("SlaveIsReady", ip, port, password)}
-}
-
-func (_c *Client_SlaveIsReady_Call) Run(run func(ip string, port string, password string)) *Client_SlaveIsReady_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 string
-		if args[0] != nil {
-			arg0 = args[0].(string)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-		)
-	})
-	return _c
-}
-
-func (_c *Client_SlaveIsReady_Call) Return(b bool, err error) *Client_SlaveIsReady_Call {
-	_c.Call.Return(b, err)
-	return _c
-}
-
-func (_c *Client_SlaveIsReady_Call) RunAndReturn(run func(ip string, port string, password string) (bool, error)) *Client_SlaveIsReady_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -31,6 +31,7 @@ type RedisFailoverCheck interface {
 	GetMasterIP(rFailover *redisfailoverv1.RedisFailover) (string, error)
 	GetNumberMasters(rFailover *redisfailoverv1.RedisFailover) (int, error)
 	GetRedisesIPs(rFailover *redisfailoverv1.RedisFailover) ([]string, error)
+	GetRedisesAddresses(rFailover *redisfailoverv1.RedisFailover) (map[string]string, error)
 	GetSentinelsIPs(rFailover *redisfailoverv1.RedisFailover) ([]string, error)
 	GetSentinelsAddresses(rFailover *redisfailoverv1.RedisFailover) (map[string]string, error)
 	GetMaxRedisPodTime(rFailover *redisfailoverv1.RedisFailover) (time.Duration, error)
@@ -43,7 +44,7 @@ type RedisFailoverCheck interface {
 	GetSentinelsPods(rFailover *redisfailoverv1.RedisFailover) ([]string, error)
 	CheckSentinelsCanSpareOne(rFailover *redisfailoverv1.RedisFailover, reporting, losing int32) error
 	GetRedisesPodsWaitingOnFilesystemResize(rFailover *redisfailoverv1.RedisFailover) (map[string]bool, error)
-	CheckRedisSlavesReady(slaveIP string, rFailover *redisfailoverv1.RedisFailover) (bool, error)
+	CheckRedisReplicaSync(ip string, rFailover *redisfailoverv1.RedisFailover) (redis.ReplicaSync, error)
 	IsRedisRunning(rFailover *redisfailoverv1.RedisFailover) bool
 	IsSentinelRunning(rFailover *redisfailoverv1.RedisFailover) bool
 	IsClusterRunning(rFailover *redisfailoverv1.RedisFailover) bool
@@ -239,8 +240,32 @@ func (r *RedisFailoverChecker) CheckSentinelQuorum(rFailover *redisfailoverv1.Re
 	}
 }
 
+// SentinelHold says which Sentinel holds a replacement back. Reason names the
+// Sentinel and reads the same on each pass, so a status message can carry it.
+// Err is the error that caused the hold, if any. Its text can change on each
+// pass, for example with the local port of a timed-out connection.
+//
+// An error of another type comes from reading pods in Kubernetes, before any
+// Sentinel was asked.
+type SentinelHold struct {
+	Reason string
+	Err    error
+}
+
+func (e *SentinelHold) Error() string {
+	if e.Err == nil {
+		return e.Reason
+	}
+	return e.Reason + ": " + e.Err.Error()
+}
+
+func (e *SentinelHold) Unwrap() error {
+	return e.Err
+}
+
 // CheckSentinelsCanFailover reports whether every Sentinel holds a replica it
-// could promote, which is what taking the master away asks them to do.
+// could promote, which is what taking the master away asks them to do. It
+// returns a *SentinelHold when a Sentinel does not hold one, or does not say.
 //
 // A Sentinel learns replicas by reading the master's replica list, and both
 // SENTINEL REMOVE and SENTINEL RESET discard what it learned. Until it has read
@@ -263,20 +288,20 @@ func (r *RedisFailoverChecker) CheckSentinelsCanFailover(rf *redisfailoverv1.Red
 		return err
 	}
 	if len(sentinels) == 0 {
-		return errors.New("no sentinel is running to fail over")
+		return &SentinelHold{Reason: "no sentinel is running to fail over"}
 	}
 
 	port := rf.Spec.Sentinel.Port.ToString()
 	for _, sip := range sentinels {
 		up, err := r.redisClient.ReplicasUp(sip, port, leaving)
 		if err != nil {
-			return fmt.Errorf("asking sentinel %s what it could promote: %w", sip, err)
+			return &SentinelHold{Reason: fmt.Sprintf("sentinel %s did not say which replica it could promote", sip), Err: err}
 		}
 		if up == 0 {
 			if podBeingReplaced == "" {
-				return fmt.Errorf("sentinel %s holds no replica it could promote", sip)
+				return &SentinelHold{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote", sip)}
 			}
-			return fmt.Errorf("sentinel %s holds no replica it could promote once %s is gone", sip, podBeingReplaced)
+			return &SentinelHold{Reason: fmt.Sprintf("sentinel %s holds no replica it could promote once %s is gone", sip, podBeingReplaced)}
 		}
 	}
 	return nil
@@ -469,6 +494,23 @@ func (r *RedisFailoverChecker) GetRedisesIPs(rf *redisfailoverv1.RedisFailover) 
 		}
 	}
 	return redises, nil
+}
+
+// GetRedisesAddresses maps each running Redis pod to its address, so a
+// report can name the pod that an address belongs to.
+func (r *RedisFailoverChecker) GetRedisesAddresses(rf *redisfailoverv1.RedisFailover) (map[string]string, error) {
+	pods, err := r.k8sService.GetStatefulSetPods(rf.Namespace, GetRedisName(rf))
+	if err != nil {
+		return nil, err
+	}
+
+	addresses := map[string]string{}
+	for _, rp := range pods.Items {
+		if rp.Status.Phase == corev1.PodRunning && rp.DeletionTimestamp == nil {
+			addresses[rp.ObjectMeta.Name] = rp.Status.PodIP
+		}
+	}
+	return addresses, nil
 }
 
 func (r *RedisFailoverChecker) getSentinelPods(rf *redisfailoverv1.RedisFailover) (*corev1.PodList, error) {
@@ -726,15 +768,17 @@ func (r *RedisFailoverChecker) GetPodRevisionHash(podName string, rFailover *red
 	return val, nil
 }
 
-// CheckRedisSlavesReady returns true if the slave is ready (sync, connected, etc)
-func (r *RedisFailoverChecker) CheckRedisSlavesReady(ip string, rFailover *redisfailoverv1.RedisFailover) (bool, error) {
+// CheckRedisReplicaSync reads what a replica says about its link to its
+// master: whether it is in sync and, on Redis 8.2 and later, whether its sync
+// has stalled.
+func (r *RedisFailoverChecker) CheckRedisReplicaSync(ip string, rFailover *redisfailoverv1.RedisFailover) (redis.ReplicaSync, error) {
 	password, err := k8s.GetRedisPassword(r.k8sService, rFailover)
 	if err != nil {
-		return false, err
+		return redis.ReplicaSync{}, err
 	}
 
 	port := rFailover.Spec.Redis.Port.ToString()
-	return r.redisClient.SlaveIsReady(ip, port, password)
+	return r.redisClient.ReplicaSync(ip, port, password)
 }
 
 // IsRedisRunning returns true if all the pods are Running

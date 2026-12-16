@@ -24,5 +24,7 @@ The Redis-Operator creates Redis Failovers, with all the needed pieces. So, when
   - Sentinel knows the correct slave number
   - Ensure Redis has the custom configuration set
   - Ensure Sentinel has the custom configuration set
+  - Replace one Redis pod on an old pod template, replicas before the master. It waits until every replica is in sync and the Sentinels could carry out a failover. `RedisUpdated` says why a replacement waits.
+  - Replace one Sentinel pod on an old pod template, while enough of the others agree on the master to lose one. `SentinelUpdated` says why a replacement waits.
 
 Most of the problems that may occur will be treated and tried to fix by the controller, except the case that there are a [split-brain](<https://en.wikipedia.org/wiki/Split-brain_(computing)>). **If happens to be a split-brain, an error will be logged waiting for manual fix**.

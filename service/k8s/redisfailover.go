@@ -20,6 +20,8 @@ type RedisFailover interface {
 	WatchRedisFailovers(ctx context.Context, namespace string, opts metav1.ListOptions) (watch.Interface, error)
 
 	WriteStatus(redisfailover *redisfailoverv1.RedisFailover) (*redisfailoverv1.RedisFailover, error)
+	// GetRedisFailover reads one redisfailover from the API server, not from a cache.
+	GetRedisFailover(namespace, name string) (*redisfailoverv1.RedisFailover, error)
 }
 
 // RedisFailoverService is the RedisFailover service implementation using API calls to kubernetes.
@@ -51,6 +53,13 @@ func (r *RedisFailoverService) WatchRedisFailovers(ctx context.Context, namespac
 	watcher, err := r.k8sCli.DatabasesV1().RedisFailovers(namespace).Watch(ctx, opts)
 	recordMetrics(namespace, "RedisFailover", metrics.NOT_APPLICABLE, "WATCH", err, r.metricsRecorder)
 	return watcher, err
+}
+
+// GetRedisFailover satisfies redisfailover.Service interface.
+func (r *RedisFailoverService) GetRedisFailover(namespace, name string) (*redisfailoverv1.RedisFailover, error) {
+	redisfailover, err := r.k8sCli.DatabasesV1().RedisFailovers(namespace).Get(context.TODO(), name, metav1.GetOptions{})
+	recordMetrics(namespace, "RedisFailover", name, "GET", err, r.metricsRecorder)
+	return redisfailover, err
 }
 
 func (r *RedisFailoverService) WriteStatus(redisfailover *redisfailoverv1.RedisFailover) (*redisfailoverv1.RedisFailover, error) {

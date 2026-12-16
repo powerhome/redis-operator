@@ -212,6 +212,6 @@ func TestAConditionWrittenAfterTheWarningsIsNotRefused(t *testing.T) {
 	rf.ResourceVersion = strconv.Itoa(version)
 
 	assert.NoError(handler.reportUnsupportedReplicaCounts(rf))
-	assert.NoError(handler.writeStatus(rf),
+	assert.NoError(handler.writeStatus(rf, rf.Status),
 		"a reconcile writes the status several times, and the later writes carry the conditions a reader acts on")
 }

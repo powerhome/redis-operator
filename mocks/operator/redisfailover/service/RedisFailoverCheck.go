@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spotahome/redis-operator/api/redisfailover/v1"
+	"github.com/spotahome/redis-operator/service/redis"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -272,45 +273,45 @@ func (_c *RedisFailoverCheck_CheckRedisNumber_Call) RunAndReturn(run func(rFailo
 	return _c
 }
 
-// CheckRedisSlavesReady provides a mock function for the type RedisFailoverCheck
-func (_mock *RedisFailoverCheck) CheckRedisSlavesReady(slaveIP string, rFailover *v1.RedisFailover) (bool, error) {
-	ret := _mock.Called(slaveIP, rFailover)
+// CheckRedisReplicaSync provides a mock function for the type RedisFailoverCheck
+func (_mock *RedisFailoverCheck) CheckRedisReplicaSync(ip string, rFailover *v1.RedisFailover) (redis.ReplicaSync, error) {
+	ret := _mock.Called(ip, rFailover)
 
 	if len(ret) == 0 {
-		panic("no return value specified for CheckRedisSlavesReady")
+		panic("no return value specified for CheckRedisReplicaSync")
 	}
 
-	var r0 bool
+	var r0 redis.ReplicaSync
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(string, *v1.RedisFailover) (bool, error)); ok {
-		return returnFunc(slaveIP, rFailover)
+	if returnFunc, ok := ret.Get(0).(func(string, *v1.RedisFailover) (redis.ReplicaSync, error)); ok {
+		return returnFunc(ip, rFailover)
 	}
-	if returnFunc, ok := ret.Get(0).(func(string, *v1.RedisFailover) bool); ok {
-		r0 = returnFunc(slaveIP, rFailover)
+	if returnFunc, ok := ret.Get(0).(func(string, *v1.RedisFailover) redis.ReplicaSync); ok {
+		r0 = returnFunc(ip, rFailover)
 	} else {
-		r0 = ret.Get(0).(bool)
+		r0 = ret.Get(0).(redis.ReplicaSync)
 	}
 	if returnFunc, ok := ret.Get(1).(func(string, *v1.RedisFailover) error); ok {
-		r1 = returnFunc(slaveIP, rFailover)
+		r1 = returnFunc(ip, rFailover)
 	} else {
 		r1 = ret.Error(1)
 	}
 	return r0, r1
 }
 
-// RedisFailoverCheck_CheckRedisSlavesReady_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckRedisSlavesReady'
-type RedisFailoverCheck_CheckRedisSlavesReady_Call struct {
+// RedisFailoverCheck_CheckRedisReplicaSync_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckRedisReplicaSync'
+type RedisFailoverCheck_CheckRedisReplicaSync_Call struct {
 	*mock.Call
 }
 
-// CheckRedisSlavesReady is a helper method to define mock.On call
-//   - slaveIP string
+// CheckRedisReplicaSync is a helper method to define mock.On call
+//   - ip string
 //   - rFailover *v1.RedisFailover
-func (_e *RedisFailoverCheck_Expecter) CheckRedisSlavesReady(slaveIP any, rFailover any) *RedisFailoverCheck_CheckRedisSlavesReady_Call {
-	return &RedisFailoverCheck_CheckRedisSlavesReady_Call{Call: _e.mock.On("CheckRedisSlavesReady", slaveIP, rFailover)}
+func (_e *RedisFailoverCheck_Expecter) CheckRedisReplicaSync(ip any, rFailover any) *RedisFailoverCheck_CheckRedisReplicaSync_Call {
+	return &RedisFailoverCheck_CheckRedisReplicaSync_Call{Call: _e.mock.On("CheckRedisReplicaSync", ip, rFailover)}
 }
 
-func (_c *RedisFailoverCheck_CheckRedisSlavesReady_Call) Run(run func(slaveIP string, rFailover *v1.RedisFailover)) *RedisFailoverCheck_CheckRedisSlavesReady_Call {
+func (_c *RedisFailoverCheck_CheckRedisReplicaSync_Call) Run(run func(ip string, rFailover *v1.RedisFailover)) *RedisFailoverCheck_CheckRedisReplicaSync_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 string
 		if args[0] != nil {
@@ -328,12 +329,12 @@ func (_c *RedisFailoverCheck_CheckRedisSlavesReady_Call) Run(run func(slaveIP st
 	return _c
 }
 
-func (_c *RedisFailoverCheck_CheckRedisSlavesReady_Call) Return(b bool, err error) *RedisFailoverCheck_CheckRedisSlavesReady_Call {
-	_c.Call.Return(b, err)
+func (_c *RedisFailoverCheck_CheckRedisReplicaSync_Call) Return(replicaSync redis.ReplicaSync, err error) *RedisFailoverCheck_CheckRedisReplicaSync_Call {
+	_c.Call.Return(replicaSync, err)
 	return _c
 }
 
-func (_c *RedisFailoverCheck_CheckRedisSlavesReady_Call) RunAndReturn(run func(slaveIP string, rFailover *v1.RedisFailover) (bool, error)) *RedisFailoverCheck_CheckRedisSlavesReady_Call {
+func (_c *RedisFailoverCheck_CheckRedisReplicaSync_Call) RunAndReturn(run func(ip string, rFailover *v1.RedisFailover) (redis.ReplicaSync, error)) *RedisFailoverCheck_CheckRedisReplicaSync_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -950,6 +951,68 @@ func (_c *RedisFailoverCheck_GetPodRevisionHash_Call) Return(s string, err error
 }
 
 func (_c *RedisFailoverCheck_GetPodRevisionHash_Call) RunAndReturn(run func(podName string, rFailover *v1.RedisFailover) (string, error)) *RedisFailoverCheck_GetPodRevisionHash_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetRedisesAddresses provides a mock function for the type RedisFailoverCheck
+func (_mock *RedisFailoverCheck) GetRedisesAddresses(rFailover *v1.RedisFailover) (map[string]string, error) {
+	ret := _mock.Called(rFailover)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetRedisesAddresses")
+	}
+
+	var r0 map[string]string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(*v1.RedisFailover) (map[string]string, error)); ok {
+		return returnFunc(rFailover)
+	}
+	if returnFunc, ok := ret.Get(0).(func(*v1.RedisFailover) map[string]string); ok {
+		r0 = returnFunc(rFailover)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(map[string]string)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(*v1.RedisFailover) error); ok {
+		r1 = returnFunc(rFailover)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// RedisFailoverCheck_GetRedisesAddresses_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetRedisesAddresses'
+type RedisFailoverCheck_GetRedisesAddresses_Call struct {
+	*mock.Call
+}
+
+// GetRedisesAddresses is a helper method to define mock.On call
+//   - rFailover *v1.RedisFailover
+func (_e *RedisFailoverCheck_Expecter) GetRedisesAddresses(rFailover any) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	return &RedisFailoverCheck_GetRedisesAddresses_Call{Call: _e.mock.On("GetRedisesAddresses", rFailover)}
+}
+
+func (_c *RedisFailoverCheck_GetRedisesAddresses_Call) Run(run func(rFailover *v1.RedisFailover)) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *v1.RedisFailover
+		if args[0] != nil {
+			arg0 = args[0].(*v1.RedisFailover)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *RedisFailoverCheck_GetRedisesAddresses_Call) Return(stringToString map[string]string, err error) *RedisFailoverCheck_GetRedisesAddresses_Call {
+	_c.Call.Return(stringToString, err)
+	return _c
+}
+
+func (_c *RedisFailoverCheck_GetRedisesAddresses_Call) RunAndReturn(run func(rFailover *v1.RedisFailover) (map[string]string, error)) *RedisFailoverCheck_GetRedisesAddresses_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -13,8 +13,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	_ "k8s.io/client-go/plugin/pkg/client/auth/oidc"
 
+	redisfailoverv1 "github.com/spotahome/redis-operator/api/redisfailover/v1"
 	"github.com/spotahome/redis-operator/cmd/utils"
 	"github.com/spotahome/redis-operator/log"
 	"github.com/spotahome/redis-operator/metrics"
@@ -88,7 +91,9 @@ func (m *Main) Run() error {
 	lockNamespace := getNamespace()
 
 	// Create operator and run.
-	redisfailoverOperator, err := redisfailover.New(m.flags.ToRedisOperatorConfig(), k8sservice, k8sClient, lockNamespace, redisClient, metricsRecorder, m.logger)
+	config := m.flags.ToRedisOperatorConfig()
+	config.ConditionsKeepReason = conditionsKeepReason(aeClientset, m.logger)
+	redisfailoverOperator, err := redisfailover.New(config, k8sservice, k8sClient, lockNamespace, redisClient, metricsRecorder, m.logger)
 	if err != nil {
 		return err
 	}
@@ -156,4 +161,21 @@ func main() {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// conditionsKeepReason reads the RedisFailover CRD once at start. The CRD of
+// v5.3.0 declares no reason for a condition, and the API server then drops
+// it without an error. The operator says so once, here, and keeps writing
+// status with the comparison that this CRD needs.
+func conditionsKeepReason(cli apiextensionsclientset.Interface, logger log.Logger) bool {
+	crd, err := cli.ApiextensionsV1().CustomResourceDefinitions().Get(context.Background(), redisfailoverv1.CRDName, metav1.GetOptions{})
+	if err != nil {
+		logger.Errorf("Could not read the %s CRD, so the operator compares conditions without their reason: %s", redisfailoverv1.CRDName, err)
+		return false
+	}
+	if !redisfailoverv1.ConditionsKeepReason(crd) {
+		logger.Errorf("The %s CRD is out of date: it declares no reason for a condition, so status shows no reasons. Apply the CRD of this release with kubectl apply --server-side, then restart the operator", redisfailoverv1.CRDName)
+		return false
+	}
+	return true
 }
