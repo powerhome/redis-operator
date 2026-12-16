@@ -14,9 +14,9 @@ const (
 // that run. A registry that repoints a tag cannot change what this release runs.
 const (
 	defaultSentinelExporterImage = "leominov/redis_sentinel_exporter:1.7.1@sha256:812e617d2201d0ee8ba51d60b9fe9590a46bed84abc95746f554e1ca04e5478a"
-	defaultExporterImage         = "quay.io/oliver006/redis_exporter:v1.99.0@sha256:2c0cdc2452096b5af460d870e72fa6ee2ebb971780f443a616885685d2c0ebad"
+	defaultExporterImage         = "quay.io/oliver006/redis_exporter:v1.100.0@sha256:726d1dfe7f19aba7118541081a4991e367f6e6fda012756ab3cea3a3a9852ea9"
 	defaultImage                 = "redis:7.2.17-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335"
-	defaultHAProxyImage          = "haproxy:3.4.8@sha256:3e4e390ccc7208326607be371f4d14f6296af5cdb414315fadff50c5d785a478"
+	defaultHAProxyImage          = "haproxy:3.5.0@sha256:963e56e93ee970ee2d1c88fe32664d274259e3b21ade20c3a87f98a30f410290"
 )
 
 var (
