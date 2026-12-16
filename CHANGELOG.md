@@ -42,6 +42,12 @@ the conditions below.
   runs the current pod template. `SentinelUpdated` is `True` with reason
   `Disabled` in bootstrap mode without Sentinels. The message names the pods.
   `Stalled` needs Redis 8.2 or later. Older versions show `Syncing` only.
+- Report held and stalled updates as metrics.
+  `redis_operator_controller_update_held{namespace,resource,component}` is 1
+  while the operator holds the next pod replacement of `redis` or `sentinel`.
+  `redis_operator_controller_update_stalled` is 1 while a stalled sync holds
+  it. Alert on the stalled gauge, with a `for:` longer than your longest full
+  sync. See the status section of the README.
 
 ### Changed
 
