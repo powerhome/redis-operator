@@ -12,6 +12,29 @@ chart version installs. Changes to the operator are recorded in the
 
 ## Unreleased
 
+## [4.10.0] - 2026-12-20
+
+Installs operator `v6.0.0`, up from `v5.3.0`. That release changes the shape of
+`status.conditions` and the columns of `kubectl get redisfailover`, and a
+script, alert or runbook that reads either must move. Read the upgrade note in
+the [repository changelog](https://github.com/powerhome/redis-operator/blob/master/CHANGELOG.md)
+before you upgrade.
+
+The `RedisFailover` custom resource definition the chart installs now declares
+`reason`, `observedGeneration` and `lastTransitionTime` for each condition. None
+of them is required, so `v5.3.0` can still write its own status under this
+definition, and a rollback works. The printer columns `READY`, `REDIS UPDATE`
+and `SENTINEL UPDATE` take the place of `STATUS`. The definition no longer
+declares `NAME` as a column, so `kubectl get` shows the name once. A `RedisFailover` the earlier definition accepted is still
+accepted. Nothing else in the chart changed.
+
+Apply that definition yourself, before you upgrade the chart. It lives in
+`crds/`, which Helm installs once and never upgrades, so `helm upgrade` leaves
+whichever definition installed the chart. Apply it with `kubectl apply
+--server-side`, because `kubectl apply -f` fails on it with
+`metadata.annotations: Too long`. Against the older definition, the operator
+logs one error at start and shows no reasons.
+
 ## [4.9.0] - 2026-11-19
 
 Installs operator `v5.3.0`, up from `v5.2.0`. That release moves the default
