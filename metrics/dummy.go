@@ -19,8 +19,10 @@ func (d *dummy) SetClusterError(namespace string, name string)                  
 func (d *dummy) DeleteCluster(namespace string, name string)                                {}
 func (d *dummy) SetReplicaCountOK(namespace string, name string, component string)          {}
 func (d *dummy) SetReplicaCountUnsupported(namespace string, name string, component string) {}
-func (d *dummy) SetRedisInstance(IP string, masterIP string, role string)                   {}
-func (d *dummy) ResetRedisInstance()                                                        {}
+func (d *dummy) SetUpdate(namespace string, resource string, component string, held bool, stalled bool) {
+}
+func (d *dummy) SetRedisInstance(IP string, masterIP string, role string) {}
+func (d *dummy) ResetRedisInstance()                                      {}
 func (d *dummy) RecordEnsureOperation(objectNamespace string, objectName string, objectKind string, resourceName string, status string) {
 }
 func (d *dummy) RecordRedisCheck(namespace string, resource string, indicator string, instance string, status string) {

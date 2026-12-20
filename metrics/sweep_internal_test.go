@@ -43,9 +43,13 @@ func TestTheSweepTakesEveryCountOfAFailoverThatIsGone(t *testing.T) {
 	rec.SetReplicaCountOK("ns", "gone", "sentinel")
 	rec.SetReplicaCountOK("ns", "stays", "redis")
 	rec.SetClusterOK("ns", "gone")
+	rec.SetUpdate("ns", "gone", "redis", true, true)
+	rec.SetUpdate("ns", "gone", "sentinel", false, false)
+	rec.SetUpdate("ns", "stays", "redis", false, false)
 
 	require.Equal(t, 3, seriesOf(t, reg, "swept_controller_replica_count_ok"),
 		"the three series the sweep is about")
+	require.Equal(t, 3, seriesOf(t, reg, "swept_controller_update_held"))
 
 	markResourceStale("ns", "redisfailover", "gone")
 	sweepStaleMetrics()
@@ -54,4 +58,23 @@ func TestTheSweepTakesEveryCountOfAFailoverThatIsGone(t *testing.T) {
 		"a count left behind reads 0 for a component that no longer exists, and an alert on it never stops")
 	assert.Equal(0, seriesOf(t, reg, "swept_controller_cluster_ok"),
 		"the sweep already took this one, which is how the gap was found")
+	// These gauges are labelled with resource, not name. The sweep renames
+	// that label in place, so a gauge swept after the rename keeps its series.
+	assert.Equal(1, seriesOf(t, reg, "swept_controller_update_held"),
+		"a held update left behind pages for a failover that no longer exists")
+	assert.Equal(1, seriesOf(t, reg, "swept_controller_update_stalled"))
+}
+
+// Deleting a failover takes its update gauges with it, under the resource
+// label they carry.
+func TestDeleteClusterTakesTheUpdateGauges(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	rec := NewRecorder("deleted", reg)
+	rec.SetUpdate("ns", "gone", "redis", true, true)
+	rec.SetUpdate("ns", "stays", "redis", true, false)
+
+	rec.DeleteCluster("ns", "gone")
+
+	assert.Equal(t, 1, seriesOf(t, reg, "deleted_controller_update_held"))
+	assert.Equal(t, 1, seriesOf(t, reg, "deleted_controller_update_stalled"))
 }

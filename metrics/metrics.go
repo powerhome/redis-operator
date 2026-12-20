@@ -93,6 +93,9 @@ type Recorder interface {
 	SetReplicaCountOK(namespace string, name string, component string)
 	SetReplicaCountUnsupported(namespace string, name string, component string)
 
+	// Whether a component's update is held, and whether it is stalled
+	SetUpdate(namespace string, resource string, component string, held bool, stalled bool)
+
 	// Indicate redis instances being monitored
 	RecordEnsureOperation(objectNamespace string, objectName string, objectKind string, resourceName string, status string)
 
@@ -108,6 +111,8 @@ type recorder struct {
 	// Metrics fields.
 	clusterOK            *prometheus.GaugeVec   // clusterOk is the status of a cluster
 	replicaCountOK       *prometheus.GaugeVec   // whether a component's replica count can survive the loss of a pod
+	updateHeld           *prometheus.GaugeVec   // whether a component's update is held
+	updateStalled        *prometheus.GaugeVec   // whether a component's update is held by a sync that has stalled
 	ensureResource       *prometheus.CounterVec // number of successful "ensure" operators performed by the controller.
 	redisCheck           *prometheus.CounterVec // indicates any error encountered in managed redis instance(s)
 	sentinelCheck        *prometheus.CounterVec // indicates any error encountered in managed sentinel instance(s)
@@ -132,6 +137,23 @@ func NewRecorder(namespace string, reg prometheus.Registerer) Recorder {
 		Name:      "replica_count_ok",
 		Help:      "Whether a component's replica count can survive the loss of a pod (1) or cannot (0).",
 	}, []string{"namespace", "name", "component"})
+
+	// No reason label: a label whose value changes leaves the old series
+	// behind, and they pile up in the operator's memory. The conditions give
+	// the reason.
+	updateHeld := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: promControllerSubsystem,
+		Name:      "update_held",
+		Help:      "Whether the operator holds the next pod replacement of a component (1) or not (0). The RedisUpdated and SentinelUpdated conditions give the reason.",
+	}, []string{"namespace", "resource", "component"})
+
+	updateStalled := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: promControllerSubsystem,
+		Name:      "update_stalled",
+		Help:      "Whether a Redis replica holds the next pod replacement with a sync that has stalled (1) or not (0). Shown only on Redis 8.2 and later.",
+	}, []string{"namespace", "resource", "component"})
 
 	ensureResource := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
@@ -174,6 +196,8 @@ func NewRecorder(namespace string, reg prometheus.Registerer) Recorder {
 	r := recorder{
 		clusterOK:            clusterOK,
 		replicaCountOK:       replicaCountOK,
+		updateHeld:           updateHeld,
+		updateStalled:        updateStalled,
 		ensureResource:       ensureResource,
 		redisCheck:           redisCheck,
 		sentinelCheck:        sentinelCheck,
@@ -188,6 +212,8 @@ func NewRecorder(namespace string, reg prometheus.Registerer) Recorder {
 	reg.MustRegister(
 		r.clusterOK,
 		r.replicaCountOK,
+		r.updateHeld,
+		r.updateStalled,
 		r.ensureResource,
 		r.redisCheck,
 		r.sentinelCheck,
@@ -212,6 +238,8 @@ func (r recorder) SetClusterError(namespace string, name string) {
 func (r recorder) DeleteCluster(namespace string, name string) {
 	r.clusterOK.DeleteLabelValues(namespace, name)
 	r.replicaCountOK.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "name": name})
+	r.updateHeld.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "resource": name})
+	r.updateStalled.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "resource": name})
 }
 
 // SetReplicaCountOK records that a component's replica count can survive the loss of a pod
@@ -271,6 +299,20 @@ func removeStaleMetrics() {
 	}
 }
 
+// SetUpdate records whether the operator holds the next pod replacement of a
+// component, and whether a sync that has stalled holds it.
+func (r recorder) SetUpdate(namespace string, resource string, component string, held bool, stalled bool) {
+	r.updateHeld.WithLabelValues(namespace, resource, component).Set(gaugeValue(held))
+	r.updateStalled.WithLabelValues(namespace, resource, component).Set(gaugeValue(stalled))
+}
+
+func gaugeValue(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // sweepStaleMetrics deletes the series of every resource that has gone stale.
 // A series this sweep does not list outlives the failover it describes, since
 // nothing else removes one.
@@ -285,6 +327,10 @@ func sweepStaleMetrics() {
 		for _, label := range customResourceBasedLabels {
 			metricsDeletedCount += recorder.redisCheck.DeletePartialMatch(label)
 			metricsDeletedCount += recorder.sentinelCheck.DeletePartialMatch(label)
+			metricsDeletedCount += recorder.updateHeld.DeletePartialMatch(label)
+			metricsDeletedCount += recorder.updateStalled.DeletePartialMatch(label)
+			// The same map as label, not a copy: from here on, label holds
+			// name, not resource. Gauges labelled with resource go above.
 			labelWithName := label
 			labelWithName["name"] = labelWithName["resource"]
 			delete(labelWithName, "resource")
