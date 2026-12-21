@@ -78,7 +78,7 @@ CONTROLLER_GEN_VERSION := 0.17.2
 # a leading v while scripts/helm-tests.sh builds its download URL as
 # v${version}, so extractVersion takes the v off.
 # renovate: datasource=github-releases depName=helm/helm extractVersion=^v(?<version>.+)$
-HELM_VERSION := 3.22.1
+HELM_VERSION := 3.22.2
 
 # The integration tests run against a kind cluster. KIND_NODE_IMAGE names the node
 # image `make test-integration` uses when CI names none, and every CI job names one
