@@ -9,6 +9,8 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 
 ## Unreleased
 
+## [v6.0.0] - 2026-12-20
+
 ### Upgrade note
 
 Apply the custom resource definition from this release before you upgrade the
@@ -17,11 +19,17 @@ upgrades. Apply it with `kubectl apply --server-side`, because `kubectl apply
 -f` fails on this definition with `metadata.annotations: Too long`.
 
 Against the older definition, this operator still writes `Ready` and
-`observedGeneration`, so krane deploys end as before. The API server drops the
-`reason` and `lastTransitionTime` of each condition without an error, and
-`kubectl get` shows the old `STATUS` column. The operator reads the definition
-when it starts, and logs one error that names it when it is the older one.
+`observedGeneration`, so a deploy that waits on them ends as before. The API
+server drops the `reason` and `lastTransitionTime` of each condition without
+an error, and `kubectl get` shows the old `STATUS` column. The operator reads
+the definition when it starts, and logs one error that names it when it is the
+older one.
 Apply the new definition, then restart the operator.
+
+Reading the definition needs `get` on `customresourcedefinitions`. The chart,
+`example/operator/` and `manifests/kustomize/` grant it. Some operators run with
+their own RBAC and cannot read the definition. Such an operator logs one error,
+and compares conditions as it does under the older definition.
 
 A rollback works with the new definition applied. Every condition field is
 optional, so an older operator can still write its own status under it.
@@ -33,16 +41,17 @@ the conditions below.
 
 ### Added
 
-- Say why a Redis or Sentinel pod update is held. `RedisUpdated` is `False`
-  with reason `Syncing` while a replica is not in sync. It is `Stalled` when
-  the replica's link is down after three or more sync attempts, and
-  `WaitingForSentinels` when the Sentinels could not carry out a failover. `SentinelUpdated` is `False` with
-  reason `NoAgreedMaster` or `CannotSpareOne`. Both are `InProgress` in the
-  pass that replaces a pod, and `True` with reason `Complete` when every pod
-  runs the current pod template. `SentinelUpdated` is `True` with reason
-  `Disabled` in bootstrap mode without Sentinels. The message names the pods.
-  `Stalled` needs Redis 8.2 or later. Older versions show `Syncing` only.
-- Report held and stalled updates as metrics.
+- [Say why a Redis or Sentinel pod update is held](https://github.com/powerhome/redis-operator/pull/200).
+  `RedisUpdated` is `False` with reason `Syncing` while a replica is not in
+  sync. It is `Stalled` when the replica's link is down after three or more
+  sync attempts, and `WaitingForSentinels` when the Sentinels could not carry
+  out a failover. `SentinelUpdated` is `False` with reason `NoAgreedMaster` or
+  `CannotSpareOne`. Both are `InProgress` in the pass that replaces a pod, and
+  `True` with reason `Complete` when every pod runs the current pod template.
+  `SentinelUpdated` is `True` with reason `Disabled` in bootstrap mode without
+  Sentinels. The message names the pods. `Stalled` needs Redis 8.2 or later.
+  Older versions show `Syncing` only.
+- [Report held and stalled updates as metrics](https://github.com/powerhome/redis-operator/pull/203).
   `redis_operator_controller_update_held{namespace,resource,component}` is 1
   while the operator holds the next pod replacement of `redis` or `sentinel`.
   `redis_operator_controller_update_stalled` is 1 while a stalled sync holds
@@ -51,30 +60,32 @@ the conditions below.
 
 ### Changed
 
-- Report status as one condition per question. `status.conditions` holds the
-  current answer to each question, with `status`, `reason`, `message` and
-  `lastTransitionTime`, and `status` can be `False`. Each condition is healthy
-  when `True`. `Ready` keeps its meaning: a pass found every pod Running after
-  the last spec change. On a spec change the operator removes `Ready` and
-  writes the new `observedGeneration`. A rollback to v5.3.0 then still turns
-  `Ready` `True`, because v5.3.0 adds `Ready` only when the last entry has
-  another type. `MasterKnown` takes the place of the
+- [Report status as one condition per question](https://github.com/powerhome/redis-operator/pull/199).
+  `status.conditions` holds the current answer to each question, with
+  `status`, `reason`, `message` and `lastTransitionTime`, and `status` can be
+  `False`. Each condition is healthy when `True`. `Ready` keeps its meaning: a
+  pass found every pod Running after the last spec change. On a spec change the
+  operator removes `Ready` and writes the new `observedGeneration`. A rollback
+  to v5.3.0 then still turns `Ready` `True`, because v5.3.0 adds `Ready` only
+  when the last entry has another type. `MasterKnown` takes the place of the
   `MasterUnknown` entry: it goes `False` with reason `NodeNotInspected` and
   gives the error that kept the operator from inspecting the nodes, and in
   bootstrap mode it is `True` with reason `ExternalMaster`. `kubectl get
   redisfailover` shows `READY`, `REDIS UPDATE` and `SENTINEL UPDATE` in place of
   `STATUS`. See
   [ADR-005](docs/adr/ADR-005-status-reports-current-state-as-conditions.md).
-- Log the `Waiting to replace` lines at Debug. `RedisUpdated` and
-  `SentinelUpdated` give the same cause, and the operator logs each change of a
-  condition once, at Warn when it goes `False`. A log alert on the text
-  `Waiting to replace` must move to those conditions or to the log line of the
-  change.
-- Show the name once in `kubectl get redisfailover`. The API server always
-  shows the name first, and the definition also declared it as a column.
-- Go code that imports `api/redisfailover/v1` must move from `ClusterCondition`,
-  `AppState` and `RedisFailoverStatus.AddCondition` to `Condition` and
-  `RedisFailoverStatus.SetCondition`.
+- [Log the `Waiting to replace` lines at Debug](https://github.com/powerhome/redis-operator/pull/200).
+  `RedisUpdated` and `SentinelUpdated` give the same cause, and the operator
+  logs each change of a condition once, at Warn when it goes `False`. A log
+  alert on the text `Waiting to replace` must move to those conditions or to
+  the log line of the change.
+- [Show the name once in `kubectl get redisfailover`](https://github.com/powerhome/redis-operator/pull/199).
+  The API server always shows the name first, and the definition also declared
+  it as a column.
+- [Move Go code off the old condition types](https://github.com/powerhome/redis-operator/pull/199).
+  Go code that imports `api/redisfailover/v1` must move from
+  `ClusterCondition`, `AppState` and `RedisFailoverStatus.AddCondition` to
+  `Condition` and `RedisFailoverStatus.SetCondition`.
 
 ## [v5.3.0] - 2026-11-19
 

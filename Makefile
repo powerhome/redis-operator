@@ -1,4 +1,4 @@
-VERSION := v5.3.0
+VERSION := v6.0.0
 
 # Name of this service/application
 SERVICE_NAME := redis-operator
