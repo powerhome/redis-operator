@@ -28,7 +28,7 @@ PORT := 9710
 # and `make lint` always run the same release. Renovate finds it through the
 # comment below, which has to stay on the line directly above it.
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION := v2.15.0
+GOLANGCI_LINT_VERSION := v2.16.0
 GOLANGCI_LINT_IMAGE := golangci/golangci-lint:$(GOLANGCI_LINT_VERSION)
 
 ACTIONLINT_VERSION := 1.7.12
