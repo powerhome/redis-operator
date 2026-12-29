@@ -124,14 +124,18 @@ func NewRedisFailoverRetriever(cfg Config, cli k8s.Services, watchNamespace stri
 		},
 		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
 			watcher, err := cli.WatchRedisFailovers(ctx, watchNamespace, options)
-			watcher = watch.Filter(watcher, func(event watch.Event) (watch.Event, bool) {
-				rf, ok := event.Object.(*redisfailoverv1.RedisFailover)
-				if !ok {
-					return event, false
+			if err != nil {
+				return nil, err
+			}
+			return watch.Filter(watcher, func(event watch.Event) (watch.Event, bool) {
+				// Bookmarks and errors apply to the whole watch. Without the
+				// initial bookmark, client-go never finishes syncing its cache.
+				if event.Type == watch.Bookmark || event.Type == watch.Error {
+					return event, true
 				}
-				return event, isNamespaceSupported(*rf)
-			})
-			return watcher, err
+				rf, ok := event.Object.(*redisfailoverv1.RedisFailover)
+				return event, ok && isNamespaceSupported(*rf)
+			}), nil
 		},
 	})
 }
