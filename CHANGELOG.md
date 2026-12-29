@@ -9,6 +9,10 @@ Also check this project's [releases](https://github.com/powerhome/redis-operator
 
 ## Unreleased
 
+### Fixed
+
+- Fix a startup hang when `--supported-namespaces-regex` excludes the empty namespace. The operator dropped the bookmark that marks the end of the initial watch events, so it never started reconciling RedisFailovers. The namespace filter now passes watch bookmarks and errors through to client-go.
+
 ## [v6.0.0] - 2026-12-20
 
 ### Upgrade note
