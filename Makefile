@@ -28,7 +28,7 @@ PORT := 9710
 # and `make lint` always run the same release. Renovate finds it through the
 # comment below, which has to stay on the line directly above it.
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION := v2.15.0
+GOLANGCI_LINT_VERSION := v2.16.0
 GOLANGCI_LINT_IMAGE := golangci/golangci-lint:$(GOLANGCI_LINT_VERSION)
 
 ACTIONLINT_VERSION := 1.7.12
@@ -42,7 +42,7 @@ ACTIONLINT_VERSION := 1.7.12
 # moves it with the toolchain. mockery tags its releases v${version}, so
 # extractVersion takes the v off. See CIR-015.
 # renovate: datasource=github-releases depName=vektra/mockery extractVersion=^v(?<version>.+)$
-MOCKERY_VERSION := 3.9.2
+MOCKERY_VERSION := 3.10.0
 
 # The Kubernetes code generators. The wrapper drives them, code-generator
 # supplies them, and controller-gen writes the CRD. The development image
